@@ -2,6 +2,8 @@
 
 Build an unsigned Linux x86-64 catalog from reviewed extension packages. The builder checks the registered file hashes, asks the local Nuo server to validate each private snapshot and verifies package dependencies before writing a catalog. Keep signing keys and publication credentials off the build host.
 
+See [Publishing an official extension update](PUBLISHING.md) for the separate maintainer command that creates a private release and a public recipe pull request.
+
 ## Workspace
 
 Place a trusted local checkout of the Nuo registry at `../registry` before running the builder or tests. Both the builder and the release verifier import its `review.py` module. Review that checkout as executable code. The `--registry` option selects a registration file and leaves the module location unchanged.
@@ -14,9 +16,10 @@ Run the commands below from the builder checkout. Paths used as defaults are rel
 | `../registry/registry.toml` | Reviewed package IDs, publishers, source revisions, versions and content hashes |
 | `../registry/entries.sha256` | Registry approval of the complete ordered entry list |
 | `../registry/target/clean/<id>/` | Prepared package directories |
-| `../registry/target/tools`, `tools-web`, `workflows` | Local Cargo caches used for source rebuilds |
+| `target/tools`, `target/tools-web`, `target/workflows` | Builder-local Cargo caches used for source rebuilds |
 | `../../runnuo/nuo-server/target/debug/nuo-server` | Compatible package verifier |
-| `../../runnuo/extensions/nuo-ext-*/` | Trusted source checkouts for rebuilding packages |
+| `../../runnuo/nuo-ext-*/` | Trusted source checkouts for rebuilding packages |
+| `../../runnuo/nuo-lib`, `../../runnuo/target/extension-sdk/<commit>/` | Prepared local SDK dependencies |
 
 The registry owns the review records and release process. The builder writes its results to the directory supplied with `--out`. Use a new or empty directory for each build.
 
@@ -63,7 +66,9 @@ PY
 
 ## Rebuild native tools and workflow modules
 
-Only run this step on a trusted build host. Prepare the registered source revisions, their local SDK overrides, the matching server, Rust toolchains, native build dependencies, the `wasm32-unknown-unknown` target and an offline Cargo cache. Provider and standalone agent packages must already exist under each checkout's `dist/<id>/`.
+Only run this step on a trusted build host. Cargo can execute code from the approved sources and dependencies. Prepare the registered source revisions, their local SDK overrides, the matching server, Rust toolchains, native build dependencies, the `wasm32-unknown-unknown` target and an offline Cargo cache. Provider and standalone agent packages must already exist under each checkout's `dist/<id>/`. Use `--extensions PATH` to select a different workspace containing sibling `nuo-ext-*` and `nuo-lib` checkouts.
+
+The builder reads the registered commits directly from each local Git object store. The working branch may have moved on and local edits can remain in place. Each native tool or workflow is compiled in a disposable source tree. The original workflow revisions use the nested layout inside that tree. Revisions with sibling SDK paths use the flat layout. In both cases the builder rewrites only the copied workflow manifest's `nuo-app-sdk` path to the prepared SDK's absolute location. This keeps Cargo's crate metadata independent of random temporary directories. Native tools use the generated `.cargo/config.toml` from each checkout, restricted to local Nuo SDK path patches.
 
 ```sh
 python3 -IB rebuild.py --out target/rebuilt --jobs 7
@@ -72,5 +77,12 @@ diff -u ../registry/registry.toml target/candidate.toml
 ```
 
 The rebuild uses offline Cargo builds, remaps local build paths and runs workflow verification cases from the registered commits. For the Web tool, the script permits one reviewed Cargo lock update inside a temporary source copy and checks the lock digest before and after the update. The proposal command prints candidate executable hashes and package digests for review. It leaves the registry unchanged.
+
+To reproduce revision 2, retain its registered commits and prepared SDK versions. After rebuilding, run the regular catalog checks with the original registration file, then use the comparison above with `candidate = Path("target/replayed-r2")`. An exact replay matches all 22 entries and 53 distinct objects. The newly calculated expiration time changes the unsigned catalog bytes.
+
+```sh
+python3 -IB build.py --artifacts target/rebuilt \
+  --out target/replayed-r2 --version 2 --days 14
+```
 
 Review changed files, source provenance, permissions and release rights before accepting new pins in the registry. Replacing released package contents requires a new package version. Use `--artifacts target/rebuilt` for the subsequent catalog build.

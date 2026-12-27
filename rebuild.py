@@ -7,18 +7,21 @@ reviewed dist/ assets available before this command runs.
 """
 
 import argparse
+import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
-import tarfile
 import tempfile
+import tomllib
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
-from build import (DEFAULT_REGISTRY, DEFAULT_SERVER, DEFAULT_SOURCES, REGISTRY_TARGET,
-                   PACKAGE_LIMIT, Invalid, directory,
-                   git_source, read_registry, regular, require, sha, stage, verify_dependencies)
+from build import (
+    DEFAULT_REGISTRY, DEFAULT_SERVER, DEFAULT_SOURCES, PACKAGE_LIMIT, Invalid, directory,
+    git_read, git_source, read_registry, regular, require, sha, source_package, stage, verify_dependencies,
+)
 
 WASM = "wasm32-unknown-unknown"
 # The pinned web sources predate the prepared SDK's SemVer and SPDX dependencies.
@@ -27,47 +30,112 @@ WEB_LOCK = "92fe66c7e70421fc4dd9523761372bf6c0c84026424d75e8ba9c644cabe9f680"
 WEB_SDK_LOCK = "6275b61d4d3cbd8f0fee4141ef363ef33e3369a7ecb5971854efdf522274ed58"
 
 
-def web_source(repo, revision, work, env):
-    archive = work / "web.tar"
-    subprocess.run(["git", "-C", repo, "archive", "--format=tar", "--output", archive, revision],
-                   check=True, env=env)
-    copy = work / "web"
-    with tarfile.open(archive) as files:
-        require(all(f.isfile() or f.isdir() for f in files), "Unexpected web source link")
-        files.extractall(copy, filter="data")
-    config = regular(repo, ".cargo/config.toml", 256 * 1024)
-    (copy / ".cargo").mkdir(exist_ok=True)
-    (copy / ".cargo/config.toml").write_bytes(config)
+def pinned_source(repo, revision, work):
+    """Copy only the reviewed tree. Skip checkout filters and archive substitutions."""
+    require(git_read(repo, work, "cat-file", "-t", revision) == b"commit\n",
+            f"{repo.name}: expected a pinned commit")
+    tree = git_read(repo, work, "ls-tree", "-rzl", "--full-tree", revision)
+    root = work / repo.name
+    root.mkdir()
+    remaining = PACKAGE_LIMIT
+    for record in tree.rstrip(b"\0").split(b"\0"):
+        info, name = record.split(b"\t", 1)
+        mode, kind, oid, size = info.split()
+        require(mode in (b"100644", b"100755") and kind == b"blob",
+                f"{repo.name}: unsupported source link or submodule")
+        relative = name.decode("utf-8")
+        path = Path(relative)
+        require(not path.is_absolute() and not {"..", ".git"}.intersection(path.parts)
+                and str(path) == relative and "\\" not in relative,
+                f"{repo.name}: invalid source path")
+        remaining -= int(size)
+        require(remaining >= 0, f"{repo.name}: oversized source tree")
+        data = git_read(repo, work, "cat-file", "blob", oid.decode("ascii"))
+        require(len(data) == int(size), f"{repo.name}: source size changed")
+        dest = root / path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with dest.open("xb") as f:
+            f.write(data)
+        if mode == b"100755":
+            dest.chmod(0o755)
+    return root
+
+
+def prepare_source(repo, item, work):
+    workspace = repo.parent
+    source = pinned_source(repo, item["commit"], work)
+    if item["kind"] == "tool":
+        # Local Cargo overrides are generated separately from extension sources.
+        # Only permit direct SDK path patches, never arbitrary Cargo configuration.
+        config = regular(repo, ".cargo/config.toml", 256 * 1024)
+        settings = tomllib.loads(config.decode())
+        patch = settings.get("patch")
+        patches = patch.get("crates-io") if isinstance(patch, dict) else None
+        require(isinstance(patches, dict) and patches and settings == {"patch": {"crates-io": patches}},
+                f"{repo.name}: expected SDK path patches")
+        for crate, spec in patches.items():
+            require(isinstance(spec, dict) and set(spec) == {"path"}
+                    and isinstance(spec["path"], str) and re.fullmatch("nuo-[a-z0-9-]+", crate),
+                    f"{repo.name}: invalid SDK override")
+            sdk = Path(spec["path"])
+            require(sdk.is_relative_to(workspace)
+                    and re.fullmatch(r"(?:nuo-lib|target/extension-sdk/[a-f0-9]{40})/crates/" + crate,
+                                     str(sdk.relative_to(workspace)))
+                    and sdk == directory(sdk).resolve(),
+                    f"{repo.name}: unexpected SDK path")
+        (source / ".cargo").mkdir()
+        (source / ".cargo/config.toml").write_bytes(config)
+    else:
+        # Cargo includes the SDK's logical path in crate metadata. A link under
+        # a random temporary directory can change the generated WASM bytes.
+        raw = regular(source, "Cargo.toml", 256 * 1024).decode()
+        manifest = tomllib.loads(raw)
+        sdk = manifest["dependencies"]["nuo-app-sdk"]["path"]
+        if sdk == "../../nuo-lib/crates/nuo-app-sdk":
+            legacy = work / "extensions" / repo.name
+            legacy.parent.mkdir(exist_ok=True)
+            source = source.rename(legacy)
+        else:
+            require(sdk == "../nuo-lib/crates/nuo-app-sdk", f"{repo.name}: unexpected SDK path")
+        app = directory(workspace / "nuo-lib/crates/nuo-app-sdk")
+        require(app.resolve() == app and raw.count(json.dumps(sdk)) == 1,
+                f"{repo.name}: ambiguous SDK relocation")
+        relocated = raw.replace(json.dumps(sdk), json.dumps(str(app), ensure_ascii=False))
+        manifest["dependencies"]["nuo-app-sdk"]["path"] = str(app)
+        require(tomllib.loads(relocated) == manifest, f"{repo.name}: unexpected manifest change")
+        (source / "Cargo.toml").write_text(relocated, encoding="utf-8")
+    return source
+
+
+def prepare_web_lock(copy, env):
     lock = copy / "Cargo.lock"
     require(sha(lock.read_bytes()) == WEB_LOCK, "Unexpected web source lock")
     subprocess.run(["cargo", "metadata", "--offline", "--format-version", "1"], cwd=copy,
                    env=env, check=True, stdout=subprocess.DEVNULL)
     require(sha(lock.read_bytes()) == WEB_SDK_LOCK, "Review the changed web dependency lock")
-    return copy
 
 
 def compile_package(item, repo, work, jobs):
     name = item["id"]
     wasm = item["kind"] in {"workflow", "extension"}
-    cache = REGISTRY_TARGET / ("workflows" if wasm else "tools-web" if name == "web" else "tools")
-    projects = repo.parents[2]
+    cache = ROOT / "target" / ("workflows" if wasm else "tools-web" if name == "web" else "tools")
+    projects = repo.parent.parent
     require(projects != Path(projects.anchor), "Provide the prepared project workspace")
+    sources = work / name
+    sources.mkdir()
     flags = (f"--remap-path-prefix={Path.home()}=/build/home "
              f"--remap-path-prefix={projects}=/build/projects")
+    if not ROOT.is_relative_to(projects):
+        flags += f" --remap-path-prefix={ROOT}=/build/projects/runnuo-hub/builder"
     env = dict(os.environ, RUSTFLAGS=flags, CARGO_TARGET_DIR=str(cache), GIT_NO_LAZY_FETCH="1")
     env.pop("CARGO_ENCODED_RUSTFLAGS", None)
     # The tree-sitter grammars also embed C and C++ source paths.
     if name == "code-query":
         native = flags.replace("--remap-path-prefix=", "-ffile-prefix-map=")
         env.update(CFLAGS=native, CXXFLAGS=native)
+    repo = prepare_source(repo, item, sources)
     if name == "web":
-        repo = web_source(repo, item["commit"], work, env)
-    else:
-        head = subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"], text=True).strip()
-        require(head == item["commit"], f"{name}: expected the registered commit")
-        status = subprocess.check_output(["git", "-C", repo, "status", "--porcelain", "--", ".",
-                                          ":(exclude)README.md", ":(exclude)README.zh.md"])
-        require(not status, f"{name}: source checkout has unreviewed changes")
+        prepare_web_lock(repo, env)
     command = ["cargo", "build", "--release", "--locked", "--offline", "-j", str(jobs)]
     if wasm:
         command.extend(["--target", WASM])
@@ -93,13 +161,16 @@ def rebuild(extensions, out, jobs, server):
             repo = directory(sources / item["source"])
             dest = tree / name
             rebuild_code = item["kind"] in {"tool", "workflow", "extension"}
-            binary = compile_package(item, repo, work, jobs) if rebuild_code else None
+            if rebuild_code:
+                binary = compile_package(item, repo, work, jobs)
+            else:
+                prepared = source_package(item, sources, work)
             if item["kind"] in {"extension", "workflow"}:
                 case = git_source(repo, item["commit"], "cases.json", work)
                 (work / f"{name}.json").write_bytes(case)
             for path in item["files"]:
                 if not rebuild_code:
-                    data = regular(directory(directory(repo / "dist") / name), path, PACKAGE_LIMIT)
+                    data = regular(prepared, path, PACKAGE_LIMIT)
                 elif path.startswith("bin/") or path.endswith("app.wasm"):
                     data = binary
                 else:
@@ -132,5 +203,5 @@ if __name__ == "__main__":
         main()
     except Invalid as exc:
         sys.exit(str(exc))
-    except (OSError, ValueError, subprocess.SubprocessError, tarfile.TarError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         sys.exit(f"Rebuild failed ({type(exc).__name__}). Check the offline workspace and toolchain.")

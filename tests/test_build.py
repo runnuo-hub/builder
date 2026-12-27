@@ -135,6 +135,25 @@ class BuildTests(unittest.TestCase):
             self.run_build()
         self.assertFalse(self.out.exists())
 
+    def test_digest_proposal_preserves_files_and_normal_review_policy(self):
+        receipt = dict(kind="provider", id="demo", digest="b" * 64, dependencies={})
+        candidate = deepcopy(self.item)
+        objects = self.work / "objects"
+        objects.mkdir()
+        with patch.object(build, "server_receipt", return_value=receipt):
+            with self.assertRaisesRegex(build.Invalid, "package digest changed"):
+                build.propose_pins(self.registry, self.artifacts, "unused")
+            entry = build.stage(candidate, self.manifest.parent, self.work, objects, "unused",
+                                propose_digest=True)
+            self.assertEqual(entry["digest"], receipt["digest"])
+            self.assertEqual(candidate["files"], self.item["files"])
+            self.assertEqual((objects / self.item["files"]["provider.toml"]).read_bytes(),
+                             self.manifest.read_bytes())
+            self.manifest.write_text("changed")
+            with self.assertRaisesRegex(build.Invalid, "changed artifact"):
+                build.stage(candidate, self.manifest.parent, self.work / "another", objects,
+                            "unused", propose_digest=True)
+
     def test_version_and_expiry_limits(self):
         for version, days in [(1, 14), (2**64, 14), (2, 0), (2, 91)]:
             with self.subTest(version=version, days=days), self.assertRaises(build.Invalid):

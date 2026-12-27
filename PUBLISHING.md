@@ -1,0 +1,39 @@
+# Publish an official extension update
+
+A maintainer runs one local command to create a private GitHub Release and open a pull request in the public recipe repository. The release command has no background process, stored tokens, webhooks or automatic merge. Use a trusted workstation with Python 3.12 or newer, Git, OpenSSL 3 and GitHub CLI authenticated to github.com. Keep the registry signing key separate from the publication process.
+
+## Prepare
+
+1. Update the package version in the source manifest and commit to the private `runnuo/nuo-ext-<runtime-id>` repository. Push and check the reviewed main commit. Use three numeric version components and a version newer than the current registration.
+2. Build the release on a trusted build host. Transfer the resulting package directory to the maintainer workstation. Use the runtime ID as the last directory component. For compiled assets, check build provenance separately. Verification of the manifest and package digest cannot prove which code produced a binary.
+3. Use trusted sibling checkouts of [registry](https://github.com/runnuo-hub/registry) and its pinned distribution repositories. In the registry checkout, use `git worktree add target/pages gh-pages` for the deployed channel. The matching Nuo server and official source checkouts are under `../../runnuo` relative to this builder. All paths except the package directory and explicit server override are resolved from the checkout.
+
+From this directory, preview the update. The command reads GitHub metadata, checks the candidate with the local server and performs no remote writes.
+
+```sh
+python3 -IB publish.py --package ../../runnuo/nuo-ext-commandcode-goat/dist/commandcode-goat
+```
+
+After reviewing the candidate, run the same command with `--apply`.
+
+```sh
+python3 -IB publish.py --package ../../runnuo/nuo-ext-commandcode-goat/dist/commandcode-goat --apply
+```
+
+Use `--server /path/to/nuo-server` to select a compatible verifier. Use GitHub CLI credentials with access to both repositories. No repository deletion permission is required.
+
+## What gets published
+
+- **Private source repository** — a release tagged `vX.Y.Z` at the reviewed source commit with one reproducible `artifact.tar.gz` asset. The archive contains only the approved package paths beneath the runtime ID. The command checks the uploaded asset against the local archive.
+- **Public recipe repository** — a change to `package.toml` on a `release-vX.Y.Z` branch and a pull request against `main`. The public proposal contains the version, package digest and approved file hashes. The source tree, archive, private release URL, release notes and internal source revision stay out of the PR.
+- **Stable channel** — the installed version remains available. Reviewers verify the source and artifact, review and merge the recipe, then separately update the [registry pins and signed catalog](https://github.com/runnuo-hub/registry#register-and-review-changes).
+
+Changes to permissions, endpoints, dependencies, file lists or other declared settings require manual review. Use the [Hub review process](https://github.com/runnuo-hub/hub) for those changes. A metadata match does not replace review of code or runtime behavior.
+
+## Retry and recovery
+
+Rerun the identical command with the same prepared bytes and commit after a network interruption. Existing releases, branches and open pull requests are reused only when their identities and contents agree. A mismatched tag, altered asset, closed PR, conflicting branch, changed registry pin or unexpected repository visibility stops publication. Review any unfinished GitHub draft before retrying. No tag, branch or asset is overwritten or deleted by this command.
+
+## Import an existing signed release
+
+During migration, use `python3 -IB publish.py --seed commandcode-goat` or `--seed all` to check existing registrations. Add `--apply` to create missing private releases. This path checks the signed channel, the pinned source revisions, reviewed object hashes and registered recipes. An existing registration needs no public update PR. The tag points at the source commit recorded in the registry, even when a later commit has changed the workspace layout.

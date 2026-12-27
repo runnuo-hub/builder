@@ -21,7 +21,7 @@ REGISTRY_TARGET = REGISTRY / "target"
 DEFAULT_ARTIFACTS = REGISTRY_TARGET / "clean"
 WORKSPACE = ROOT.parents[1] / "runnuo"
 DEFAULT_SERVER = WORKSPACE / "nuo-server/target/debug/nuo-server"
-DEFAULT_SOURCES = WORKSPACE / "extensions"
+DEFAULT_SOURCES = WORKSPACE
 
 # Use the exact same registration and asset checks as the release verifier.
 if not (REGISTRY / "review.py").is_file():
@@ -99,7 +99,7 @@ def server_receipt(server, work, *args):
     return json.loads(run.stdout)
 
 
-def stage(package, source, work, objects, server, propose=False):
+def stage(package, source, work, objects, server, propose=False, *, propose_digest=False):
     name, kind = package["id"], package["kind"]
     snapshot = work / "packages" / name
     snapshot.mkdir(parents=True)
@@ -131,7 +131,7 @@ def stage(package, source, work, objects, server, propose=False):
     expected_kind = "bundle" if kind == "workflow" else kind
     require(receipt["id"] == name and receipt["kind"] == expected_kind
             and re.fullmatch("[0-9a-f]{64}", receipt["digest"]), f"{name}: invalid receipt")
-    if propose and kind in {"tool", "workflow", "extension"}:
+    if propose_digest or (propose and kind in {"tool", "workflow", "extension"}):
         package["digest"] = receipt["digest"]
     require(receipt["digest"] == package["digest"], f"{name}: package digest changed")
     endpoint = spec.get("root_url", "")
@@ -170,13 +170,18 @@ def artifact_tree(root, package):
     return source
 
 
-def git_source(repo, revision, relative, work):
-    result = subprocess.run(["git", "-C", repo, "cat-file", "blob", f"{revision}:{relative}"],
+def git_read(repo, work, *args):
+    result = subprocess.run(["git", "-C", repo, *args],
                             capture_output=True, timeout=20,
                             env={"HOME": str(work), "GIT_CONFIG_NOSYSTEM": "1",
-                                 "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1"})
-    require(result.returncode == 0, f"{repo.name}: missing reviewed source {relative}")
+                                 "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1",
+                                 "GIT_NO_REPLACE_OBJECTS": "1", "GIT_ALLOW_PROTOCOL": ""})
+    require(result.returncode == 0, f"{repo.name}: missing reviewed source")
     return result.stdout
+
+
+def git_source(repo, revision, relative, work):
+    return git_read(repo, work, "cat-file", "blob", f"{revision}:{relative}")
 
 
 def source_package(package, extensions, work):
