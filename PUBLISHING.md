@@ -20,7 +20,13 @@ After reviewing the candidate, run the same command with `--apply`.
 python3 -IB publish.py --package ../../runnuo/nuo-ext-commandcode-goat/dist/commandcode-goat --apply
 ```
 
-Use `--server /path/to/nuo-server` to select a compatible verifier. Use GitHub CLI credentials with access to both repositories. No repository deletion permission is required.
+Use `--server /path/to/nuo-server` to select a compatible verifier. Authenticate GitHub CLI with read access to both repositories. The publisher checks the repository roles for each planned operation before writing. Credentials must also allow the corresponding API requests. No repository deletion permission is required.
+
+| Operation | Private source | Public recipe |
+| --- | --- | --- |
+| Preview or verify an existing release and matching open PR | Read | Read |
+| Import with `--seed --apply` | Write for a missing release, otherwise read | Read |
+| Publish with `--package DIR --apply` | Write for a missing release, otherwise read | Write for a new branch or PR, otherwise read |
 
 ## What gets published
 
@@ -33,6 +39,8 @@ Changes to permissions, endpoints, dependencies, file lists or other declared se
 ## Retry and recovery
 
 Rerun the identical command with the same prepared bytes and commit after a network interruption. Existing releases, branches and open pull requests are reused only when their identities and contents agree. A mismatched tag, altered asset, closed PR, conflicting branch, changed registry pin or unexpected repository visibility stops publication. Review any unfinished GitHub draft before retrying. No tag, branch or asset is overwritten or deleted by this command.
+
+After creating a private release, the publisher checks the recipe repository and required access again. After GitHub opens a PR, the publisher compares both repositories, branch names and commit IDs with the reviewed proposal. If a branch moved during creation, the PR may already exist. Inspect it manually before retrying or merging.
 
 ## Import an existing signed release
 

@@ -20,6 +20,8 @@ from distributions import pins, check_inputs
 from review import ID, Invalid, read_registry, regular, require
 
 ASSET = "artifact.tar.gz"
+WRITE_ROLES = {"WRITE", "MAINTAIN", "ADMIN"}
+READ_ROLES = WRITE_ROLES | {"READ", "TRIAGE"}
 QUERY = """
 query($source:String!, $recipe:String!, $tag:String!, $tagRef:String!, $branch:String!, $branchRef:String!) {
   source:repository(owner:"runnuo", name:$source) {
@@ -33,7 +35,7 @@ query($source:String!, $recipe:String!, $tag:String!, $tagRef:String!, $branch:S
     defaultBranchRef {name target {oid}}
     branch:ref(qualifiedName:$branchRef){target {oid}}
     pullRequests(first:10,headRefName:$branch,baseRefName:"main",orderBy:{field:CREATED_AT,direction:DESC}){
-      nodes{url state isCrossRepository headRefOid}
+      nodes{url state isCrossRepository headRefOid baseRefOid}
     }
   }
 }
@@ -76,10 +78,15 @@ def state(source, recipe, tag, branch):
                                    (public, "runnuo-hub/" + recipe, "PUBLIC")]:
         require(item and item["nameWithOwner"] == name and item["visibility"] == visibility
                 and not item["isFork"] and not item["isArchived"]
-                and item["viewerPermission"] in ("ADMIN", "MAINTAIN", "WRITE")
+                and item["viewerPermission"] in READ_ROLES
                 and item["defaultBranchRef"]["name"] == "main",
                 f"Unexpected repository identity, visibility or permissions for {name}")
     return private, public
+
+
+def require_write(repo):
+    require(repo["viewerPermission"] in WRITE_ROLES,
+            f"Write access required for {repo['nameWithOwner']}")
 
 
 def existing_release(private, tag, commit, archive):
@@ -126,7 +133,8 @@ def check_branch(public, base, recipe):
     content = api(path + "/contents/package.toml?ref=" + head)
     require(base64.b64decode(content["content"]) == recipe, "Existing proposal bytes differ")
     if prs:
-        require(len(prs) == 1 and prs[0]["state"] == "OPEN" and prs[0]["headRefOid"] == head,
+        require(len(prs) == 1 and prs[0]["state"] == "OPEN"
+                and prs[0]["headRefOid"] == head and prs[0]["baseRefOid"] == base,
                 "A proposal was closed or changed. Review it manually")
         return prs[0]["url"]
     return None
@@ -134,18 +142,28 @@ def check_branch(public, base, recipe):
 
 def propose(public, base, branch, content, title, package_digest):
     path = "repos/" + public["nameWithOwner"]
-    if not public["branch"]:
+    if public["branch"]:
+        head = public["branch"]["target"]["oid"]
+    else:
         tree = api(path + "/git/commits/" + base)["tree"]["sha"]
         updated = api(path + "/git/trees", dict(base_tree=tree, tree=[
             dict(path="package.toml", mode="100644", type="blob", content=content.decode("utf-8"))
         ]))
         commit = api(path + "/git/commits", dict(message=title, tree=updated["sha"], parents=[base]))
-        api(path + "/git/refs", dict(ref="refs/heads/" + branch, sha=commit["sha"]))
+        head = commit["sha"]
+        api(path + "/git/refs", dict(ref="refs/heads/" + branch, sha=head))
     body = ("Update the official distribution recipe.\n\n"
             f"Package digest `{package_digest}`\n\n"
             "Review the artifact, permissions and file hashes before approving. "
             "A separate signed registry release is required for distribution.")
-    return api(path + "/pulls", dict(title=title, base="main", head=branch, body=body))["html_url"]
+    pr = api(path + "/pulls", dict(title=title, base="main", head=branch, body=body))
+    # GitHub creates the PR by branch name. Both refs can move after preflight.
+    for side, ref, sha in (("head", branch, head), ("base", "main", base)):
+        actual = pr.get(side) or {}
+        require(pr.get("state") == "open" and actual.get("ref") == ref and actual.get("sha") == sha
+                and (actual.get("repo") or {}).get("full_name") == public["nameWithOwner"],
+                "Created pull request differs from the reviewed proposal. Inspect it manually")
+    return pr["html_url"]
 
 
 def publish(info, revision, registration, output, seed, apply):
@@ -160,13 +178,21 @@ def publish(info, revision, registration, output, seed, apply):
     base = registration["revision"]
     archive = output / ASSET
     package = None if seed else regular(output, "package.toml", 65536)
-    private, public = state(source, recipe, tag, branch)
-    if not seed:
+
+    def inspect_targets():
+        private, public = state(source, recipe, tag, branch)
+        if seed:
+            require(public["defaultBranchRef"]["target"]["oid"] == base, "Unreviewed recipe revision")
+            return private, public, None
         require(private["defaultBranchRef"]["target"]["oid"] == revision,
                 "Push the reviewed commit to the private main branch first")
         pr = check_branch(public, base, package)
-    else:
-        require(public["defaultBranchRef"]["target"]["oid"] == base, "Unreviewed recipe revision")
+        # Check all planned public writes before creating a private release.
+        if apply and not pr:
+            require_write(public)
+        return private, public, pr
+
+    private, public, pr = inspect_targets()
     existing = existing_release(private, tag, revision, archive)
     title = f"Update {recipe} to {version}"
     if not apply:
@@ -174,16 +200,16 @@ def publish(info, revision, registration, output, seed, apply):
               + (" · already registered" if seed else " · review PR " + (pr or "planned")))
         return
     if not existing:
+        require_write(private)
         gh("release", "create", tag, str(archive), "-R", private["nameWithOwner"],
            "--target", revision, "--title", runtime + " " + tag,
            "--notes", "Reviewed Linux x86-64 package. Digest `" + info["digest"] + "`.")
-        private, public = state(source, recipe, tag, branch)
+        private, public, pr = inspect_targets()
         existing = existing_release(private, tag, revision, archive)
         require(existing, "Release publication has not completed. Retry the same command")
     if seed:
         print(f"{runtime} {tag} · verified private release · already registered", flush=True)
         return
-    pr = check_branch(public, base, package)
     if not pr:
         pr = propose(public, base, branch, package, title, info["digest"])
     print(f"{runtime} {tag} · verified private release · {pr}", flush=True)

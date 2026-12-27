@@ -36,6 +36,11 @@ class PublicationTests(unittest.TestCase):
 
         self.private = dict(repo(source, "PRIVATE", self.commit), tag=None, release=None)
         self.public = dict(repo(target, "PUBLIC", self.base), branch=None, pullRequests=dict(nodes=[]))
+        self.created_pr = dict(
+            html_url="public.example/1", state="open",
+            head=dict(ref="release-v1.2.3", sha="head", repo=dict(full_name=target)),
+            base=dict(ref="main", sha=self.base, repo=dict(full_name=target)),
+        )
         self.actions = []
         self.writes = []
         self.fail_pr = False
@@ -91,8 +96,9 @@ class PublicationTests(unittest.TestCase):
             self.assertEqual(data["head"], "release-v1.2.3")
             self.assertEqual(data["base"], "main")
             self.public["pullRequests"]["nodes"] = [
-                dict(url="public.example/1", state="OPEN", headRefOid="head", isCrossRepository=False)]
-            return dict(html_url="public.example/1")
+                dict(url="public.example/1", state="OPEN", headRefOid="head",
+                     baseRefOid=self.base, isCrossRepository=False)]
+            return self.created_pr
         if path.endswith("/commits/head"):
             return dict(parents=[dict(sha=self.base)], files=[dict(filename="package.toml", status="modified")])
         if path.endswith("/contents/package.toml?ref=head"):
@@ -103,9 +109,12 @@ class PublicationTests(unittest.TestCase):
         publish.publish(self.info, self.commit, self.pins, self.out, seed, apply)
 
     def test_preview_read_only_then_retry_without_duplicate(self):
-        self.run_release(apply=False)
+        with patch.dict(self.public, viewerPermission="READ"), patch.dict(self.private, viewerPermission="READ"):
+            self.run_release(apply=False)
         self.assertEqual(self.actions, [])
         self.run_release()
+        self.private["viewerPermission"] = "READ"
+        self.public["viewerPermission"] = "READ"
         self.run_release()
         self.assertEqual(self.actions, ["private", "tree", "pr"])
         for secret in [self.commit, "PRIVATE_PACKAGE_CONTENT", "private.example", "nuo-ext-test"]:
@@ -116,6 +125,7 @@ class PublicationTests(unittest.TestCase):
         with self.assertRaisesRegex(publish.Invalid, "network interrupted"):
             self.run_release()
         self.fail_pr = False
+        self.private["viewerPermission"] = "READ"
         self.run_release()
         self.assertEqual(self.actions, ["private", "tree", "pr"])
         self.public["pullRequests"]["nodes"][0]["state"] = "CLOSED"
@@ -123,13 +133,46 @@ class PublicationTests(unittest.TestCase):
             self.run_release()
 
     def test_seed_no_public_writes_and_mismatched_replay(self):
+        self.public["viewerPermission"] = "READ"
         self.run_release(seed=True)
+        self.private["viewerPermission"] = "READ"
         self.run_release(seed=True)
         self.assertEqual(self.actions, ["private"])
         self.assertEqual(self.writes, [])
         self.hash = "f"*64
         with self.assertRaisesRegex(publish.Invalid, "content mismatch"):
+            self.run_release(seed=True)
+
+    def test_created_pr_must_match_the_reviewed_repository_and_refs(self):
+        self.run_release(seed=True)
+        for side in ("head", "base"):
+            for edits in ({"sha": "0" * 40}, {"ref": "other"}, {"repo": {"full_name": "other/repo"}}):
+                for reuse in (True, False):
+                    self.public["branch"] = dict(target=dict(oid="head")) if reuse else None
+                    self.public["pullRequests"]["nodes"] = []
+                    with self.subTest(side=side, edits=edits, reuse=reuse), \
+                            patch.dict(self.created_pr[side], edits), \
+                            self.assertRaisesRegex(publish.Invalid, "Created pull request differs"):
+                        self.run_release()
+
+    def test_existing_pr_with_wrong_base_is_not_reused(self):
+        self.run_release()
+        self.public["pullRequests"]["nodes"][0]["baseRefOid"] = "0" * 40
+        with self.assertRaisesRegex(publish.Invalid, "closed or changed"):
             self.run_release()
+        self.assertEqual(self.actions, ["private", "tree", "pr"])
+
+    def test_lost_recipe_access_after_private_release_stops_before_public_writes(self):
+        def revoke(*args, **kwargs):
+            data = self.gh(*args, **kwargs)
+            if args[:2] == ("release", "create"):
+                self.public["viewerPermission"] = "READ"
+            return data
+
+        with patch.object(publish, "gh", revoke), self.assertRaisesRegex(publish.Invalid, "Write access"):
+            self.run_release()
+        self.assertEqual(self.actions, ["private"])
+        self.assertEqual(self.writes, [])
 
     def test_never_publish_over_a_conflict(self):
         self.private["tag"] = dict(target=dict(oid="0"*40))
@@ -146,6 +189,8 @@ class PublicationTests(unittest.TestCase):
             (self.private, {"visibility": "PUBLIC"}),
             (self.private, {"nameWithOwner": "another/test"}),
             (self.private, {"viewerPermission": "READ"}),
+            (self.public, {"viewerPermission": "READ"}),
+            (self.public, {"viewerPermission": "TRIAGE"}),
             (self.public, {"isFork": True}), (self.public, {"isArchived": True}),
         ]:
             with self.subTest(edits=edits), patch.dict(record, edits), self.assertRaises(publish.Invalid):
