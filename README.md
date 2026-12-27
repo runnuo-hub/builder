@@ -1,0 +1,76 @@
+# Nuo Hub builder
+
+Build an unsigned Linux x86-64 catalog from reviewed extension packages. The builder checks the registered file hashes, asks the local Nuo server to validate each private snapshot and verifies package dependencies before writing a catalog. Keep signing keys and publication credentials off the build host.
+
+## Workspace
+
+Place a trusted local checkout of the Nuo registry at `../registry` before running the builder or tests. Both the builder and the release verifier import its `review.py` module. Review that checkout as executable code. The `--registry` option selects a registration file and leaves the module location unchanged.
+
+Run the commands below from the builder checkout. Paths used as defaults are relative to the checkout, even when running from another directory.
+
+| Path | Purpose |
+| --- | --- |
+| `../registry/review.py` | Shared registration, file and content checks |
+| `../registry/registry.toml` | Reviewed package IDs, publishers, source revisions, versions and content hashes |
+| `../registry/entries.sha256` | Registry approval of the complete ordered entry list |
+| `../registry/target/clean/<id>/` | Prepared package directories |
+| `../registry/target/tools`, `tools-web`, `workflows` | Local Cargo caches used for source rebuilds |
+| `../../runnuo/nuo-server/target/debug/nuo-server` | Compatible package verifier |
+| `../../runnuo/extensions/nuo-ext-*/` | Trusted source checkouts for rebuilding packages |
+
+The registry owns the review records and release process. The builder writes its results to the directory supplied with `--out`. Use a new or empty directory for each build.
+
+## Test locally
+
+Use Python 3.12 or newer. The synthetic tests run without extension checkouts, vendor credentials or network access. The integration test is skipped when the complete local package tree or compatible server is unavailable. The full integration test checks the generated entries against the registry's approval digest.
+
+```sh
+python3 -IB -m unittest discover -s tests -v
+```
+
+## Build from prepared packages
+
+With the reviewed registry, a matching server and the prepared packages, this step works without Git or extension source repositories. Supply `--server PATH` or `--registry FILE` for a different local verifier or registration file. Choose a revision higher than the published revision. This example uses revision 3.
+
+```sh
+python3 -IB build.py --artifacts ../registry/target/clean \
+  --out target/r3 --version 3 --days 14
+python3 -m json.tool target/r3/catalog.json
+```
+
+The output contains `catalog.json` and `objects/<sha256>`. Shared files are stored once. Expiry may range from 1 to 90 days. The registry verifies the reviewed entry list and signs the exact catalog bytes in a separate release step.
+
+To compare the candidate with a local Pages checkout when renewing a release, compare the entries and all referenced objects. Revision and expiry are expected to differ.
+
+```sh
+python3 -IB - <<'PY'
+import hashlib
+import json
+from pathlib import Path
+
+published = Path("../registry/target/pages/stable/linux-x86_64")
+candidate = Path("target/r3")
+entries = json.loads((candidate / "catalog.json").read_bytes())["entries"]
+assert entries == json.loads((published / "catalog.json").read_bytes())["entries"]
+data = json.dumps(entries, sort_keys=True, separators=(",", ":")).encode()
+assert hashlib.sha256(data).hexdigest() == Path("../registry/entries.sha256").read_text().strip()
+objects = {f["sha256"] for entry in entries for f in entry["files"]}
+for digest in objects:
+    assert (candidate / "objects" / digest).read_bytes() == (published / "objects" / digest).read_bytes()
+print(f"Matched {len(entries)} entries and {len(objects)} objects")
+PY
+```
+
+## Rebuild native tools and workflow modules
+
+Only run this step on a trusted build host. Prepare the registered source revisions, their local SDK overrides, the matching server, Rust toolchains, native build dependencies, the `wasm32-unknown-unknown` target and an offline Cargo cache. Provider and standalone agent packages must already exist under each checkout's `dist/<id>/`.
+
+```sh
+python3 -IB rebuild.py --out target/rebuilt --jobs 7
+python3 -IB build.py --propose-pins target/rebuilt > target/candidate.toml
+diff -u ../registry/registry.toml target/candidate.toml
+```
+
+The rebuild uses offline Cargo builds, remaps local build paths and runs workflow verification cases from the registered commits. For the Web tool, the script permits one reviewed Cargo lock update inside a temporary source copy and checks the lock digest before and after the update. The proposal command prints candidate executable hashes and package digests for review. It leaves the registry unchanged.
+
+Review changed files, source provenance, permissions and release rights before accepting new pins in the registry. Replacing released package contents requires a new package version. Use `--artifacts target/rebuilt` for the subsequent catalog build.
