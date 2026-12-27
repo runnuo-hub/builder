@@ -4,6 +4,8 @@ Build an unsigned Linux x86-64 catalog from reviewed extension packages. The bui
 
 See [Publishing an official extension update](PUBLISHING.md) for the separate maintainer command that creates a private release and a public recipe pull request.
 
+The [agent validation workflow](.github/workflows/verify-agent.yml) runs in each official agent's source repository with read-only access. It checks the repository ID, manifest and prompt against the published schema v5 SDK. The released SDK's packaging helper still looks for `role.toml`, so CI uses the protocol validator directly on `agent.toml`. The local release check uses the matching Nuo server to verify the actual package.
+
 ## Workspace
 
 Place a trusted local checkout of the Nuo registry at `../registry` before running the builder or tests. Both the builder and the release verifier import its `review.py` module. Review that checkout as executable code. The `--registry` option selects a registration file and leaves the module location unchanged.

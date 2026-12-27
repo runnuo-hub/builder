@@ -1,0 +1,54 @@
+name: Validate agent package
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          path: plugin
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: runnuo/nuo-lib
+          ref: c9d625eba3b5364e9f54e625f306df34e6a88802 # v0.0.2
+          persist-credentials: false
+          path: sdk
+      - name: Check the manifest and prompt with the schema v5 SDK
+        working-directory: sdk
+        run: |
+          mkdir -p crates/nuo-protocol/tests
+          cat > crates/nuo-protocol/tests/agent_package.rs <<'RS'
+          use nuo_protocol::RolePluginManifest;
+          use std::{env, fs, path::PathBuf};
+
+          fn asset(name: &str, limit: u64) -> String {
+              let file = PathBuf::from(env::var_os("GITHUB_WORKSPACE").unwrap())
+                  .join("plugin")
+                  .join(name);
+              let meta = fs::symlink_metadata(&file).unwrap();
+              assert!(meta.is_file() && meta.len() <= limit);
+              let text = fs::read_to_string(file).unwrap();
+              assert!(!text.trim().is_empty());
+              text
+          }
+
+          #[test]
+          fn official_agent() {
+              let repo = env::var("GITHUB_REPOSITORY").unwrap();
+              let id = repo.strip_prefix("runnuo/nuo-ext-").unwrap();
+              let mut manifest: RolePluginManifest =
+                  toml::from_str(&asset("agent.toml", 256 * 1024)).unwrap();
+              assert_eq!(manifest.id, id);
+              manifest.validate(id).unwrap();
+              assert_eq!(manifest.prompt_file.as_deref(), Some("prompt.md"));
+              asset("prompt.md", 512 * 1024);
+          }
+          RS
+          cargo test --locked -p nuo-protocol --test agent_package
