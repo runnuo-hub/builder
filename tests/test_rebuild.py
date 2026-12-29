@@ -45,6 +45,14 @@ class PinnedSources(unittest.TestCase):
     def prepare(self, revision, kind="workflow"):
         return rebuild.prepare_source(self.repo, {"kind": kind, "commit": revision}, self.work)
 
+    def test_workspace_move_keeps_logical_build_paths(self):
+        org = self.base / "runnuo"
+        flags = rebuild.remap_flags(org / "workspace").split()
+        self.assertIn(f"--remap-path-prefix={org}/workspace=/build/projects/runnuo", flags)
+        self.assertIn(f"--remap-path-prefix={ROOT}=/build/projects/runnuo-hub/builder", flags)
+        self.assertIn(f"--remap-path-prefix={org.parent}=/build/projects",
+                      rebuild.remap_flags(org).split())
+
     def test_old_pin_ignores_new_head_local_changes_and_replacement_refs(self):
         old, manifest = self.fixture("../../nuo-lib")
         current, _ = self.fixture()

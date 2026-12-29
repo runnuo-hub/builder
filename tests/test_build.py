@@ -37,6 +37,25 @@ class BuildTests(unittest.TestCase):
         return build.build(build.validate(self.registry), "unused", self.out, 2, 14,
                            artifacts=self.artifacts)
 
+    def test_sources_and_server_use_the_same_layout(self):
+        org = self.work / "runnuo"
+        binary = Path("target/debug/nuo-server")
+        (org / "main/nuo-server").mkdir(parents=True)
+        (org / "nuo-server").mkdir()
+        self.assertEqual(build.workspace_defaults(org), (org, org / "nuo-server" / binary))
+        workspace = org / "workspace"
+        workspace.mkdir()
+        # A missing local binary must not select the old server or the main checkout.
+        self.assertEqual(build.workspace_defaults(org),
+                         (workspace, workspace / "nuo-server-local" / binary))
+
+    def test_rejects_workspace_link_to_main(self):
+        org = self.work / "runnuo"
+        (org / "main").mkdir(parents=True)
+        (org / "workspace").symlink_to("main", target_is_directory=True)
+        with self.assertRaises(build.Invalid):
+            build.workspace_defaults(org)
+
     @unittest.skipUnless(build.DEFAULT_REGISTRY.is_file(), "requires the sibling registry")
     def test_reviewed_registrations_round_trip(self):
         registry = build.read_registry(build.DEFAULT_REGISTRY)

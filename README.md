@@ -19,9 +19,11 @@ Run the commands below from the builder checkout. Paths used as defaults are rel
 | `../registry/entries.sha256` | Registry approval of the complete ordered entry list |
 | `../registry/target/clean/<id>/` | Prepared package directories |
 | `target/tools`, `target/tools-web`, `target/workflows` | Builder-local Cargo caches used for source rebuilds |
-| `../../runnuo/nuo-server/target/debug/nuo-server` | Compatible package verifier |
-| `../../runnuo/nuo-ext-*/` | Trusted source checkouts for rebuilding packages |
-| `../../runnuo/nuo-lib`, `../../runnuo/target/extension-sdk/<commit>/` | Prepared local SDK dependencies |
+| `../../runnuo/workspace/nuo-server-local/target/debug/nuo-server` | Compatible package verifier |
+| `../../runnuo/workspace/nuo-ext-*/` | Trusted source checkouts for rebuilding packages |
+| `../../runnuo/workspace/nuo-lib`, `../../runnuo/workspace/target/extension-sdk/<commit>/` | Prepared local SDK dependencies |
+
+The builder and publisher use the same source and verifier defaults. When `../../runnuo/workspace/` is absent, both support the original flat layout under `../../runnuo/` with the verifier in `nuo-server/`. Neither searches `../../runnuo/main/`. If the workspace exists, prepare its verifier or supply `--server PATH`. Use absolute paths to the current SDK in local Cargo overrides.
 
 The registry owns the review records and release process. The builder writes its results to the directory supplied with `--out`. Use a new or empty directory for each build.
 

@@ -115,24 +115,30 @@ def prepare_web_lock(copy, env):
     require(sha(lock.read_bytes()) == WEB_SDK_LOCK, "Review the changed web dependency lock")
 
 
+def remap_flags(workspace):
+    projects = workspace.parent
+    require(projects != Path(projects.anchor), "Provide the prepared project workspace")
+    # Keep the SDK's original logical path when source checkouts move one level down.
+    if workspace.parts[-2:] == ("runnuo", "workspace"):
+        prefix, destination = workspace, "/build/projects/runnuo"
+    else:
+        prefix, destination = projects, "/build/projects"
+    flags = (f"--remap-path-prefix={Path.home()}=/build/home "
+             f"--remap-path-prefix={prefix}={destination}")
+    if not ROOT.is_relative_to(prefix):
+        flags += f" --remap-path-prefix={ROOT}=/build/projects/runnuo-hub/builder"
+    return flags
+
+
 def compile_package(item, repo, work, jobs):
     name = item["id"]
     wasm = item["kind"] in {"workflow", "extension"}
     cache = ROOT / "target" / ("workflows" if wasm else "tools-web" if name == "web" else "tools")
-    projects = repo.parent.parent
-    require(projects != Path(projects.anchor), "Provide the prepared project workspace")
+    flags = remap_flags(repo.parent)
     sources = work / name
     sources.mkdir()
-    flags = (f"--remap-path-prefix={Path.home()}=/build/home "
-             f"--remap-path-prefix={projects}=/build/projects")
-    if not ROOT.is_relative_to(projects):
-        flags += f" --remap-path-prefix={ROOT}=/build/projects/runnuo-hub/builder"
     env = dict(os.environ, RUSTFLAGS=flags, CARGO_TARGET_DIR=str(cache), GIT_NO_LAZY_FETCH="1")
     env.pop("CARGO_ENCODED_RUSTFLAGS", None)
-    # The tree-sitter grammars also embed C and C++ source paths.
-    if name == "code-query":
-        native = flags.replace("--remap-path-prefix=", "-ffile-prefix-map=")
-        env.update(CFLAGS=native, CXXFLAGS=native)
     repo = prepare_source(repo, item, sources)
     if name == "web":
         prepare_web_lock(repo, env)

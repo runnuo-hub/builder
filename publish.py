@@ -13,9 +13,9 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent
 REGISTRY = ROOT.parent / "registry"
-WORKSPACE = ROOT.parents[1] / "runnuo"
 sys.path[:0] = [str(ROOT), str(REGISTRY)]
 import release
+from build import DEFAULT_SERVER, DEFAULT_SOURCES
 from distributions import pins, check_inputs
 from review import ID, Invalid, read_registry, regular, require
 
@@ -232,7 +232,7 @@ def seed_releases(selected, apply):
         require(pkg["source"] == "nuo-ext-" + runtime, "Unexpected private repository")
         commit = pkg["commit"]
         # The pin may precede workspace-only layout changes on main.
-        subprocess.run(["git", "-C", WORKSPACE / pkg["source"], "merge-base", "--is-ancestor",
+        subprocess.run(["git", "-C", DEFAULT_SOURCES / pkg["source"], "merge-base", "--is-ancestor",
                         commit, "origin/main"], check=True, timeout=15)
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp)
@@ -253,7 +253,7 @@ def main():
     inputs = parser.add_mutually_exclusive_group(required=True)
     inputs.add_argument("--package", type=Path, help="Prepared directory named after the runtime ID")
     inputs.add_argument("--seed", help="Import a signed, existing release by runtime ID or all")
-    parser.add_argument("--server", type=Path, default=WORKSPACE / "nuo-server/target/debug/nuo-server")
+    parser.add_argument("--server", type=Path, default=DEFAULT_SERVER)
     parser.add_argument("--apply", action="store_true", help="Allow GitHub release and PR creation")
     args = parser.parse_args()
     if args.seed:
@@ -263,7 +263,7 @@ def main():
     runtime = args.package.name
     require(re.fullmatch(ID, runtime), "Invalid package ID")
     registration = pins(REGISTRY)["packages"][runtime]
-    source = WORKSPACE / ("nuo-ext-" + runtime)
+    source = DEFAULT_SOURCES / ("nuo-ext-" + runtime)
     commit = source_commit(source)
     with tempfile.TemporaryDirectory() as tmp:
         output = Path(tmp)

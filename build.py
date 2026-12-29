@@ -19,9 +19,6 @@ REGISTRY = ROOT.parent / "registry"
 DEFAULT_REGISTRY = REGISTRY / "registry.toml"
 REGISTRY_TARGET = REGISTRY / "target"
 DEFAULT_ARTIFACTS = REGISTRY_TARGET / "clean"
-WORKSPACE = ROOT.parents[1] / "runnuo"
-DEFAULT_SERVER = WORKSPACE / "nuo-server/target/debug/nuo-server"
-DEFAULT_SOURCES = WORKSPACE
 
 # Use the exact same registration and asset checks as the release verifier.
 if not (REGISTRY / "review.py").is_file():
@@ -34,6 +31,17 @@ try:
     )
 finally:
     sys.path.pop(0)
+
+
+def workspace_defaults(org):
+    """Select one layout for both sources and verifier, without searching main/."""
+    workspace = org / "workspace"
+    if workspace.exists() or workspace.is_symlink():
+        return directory(workspace), workspace / "nuo-server-local/target/debug/nuo-server"
+    return org, org / "nuo-server/target/debug/nuo-server"
+
+
+DEFAULT_SOURCES, DEFAULT_SERVER = workspace_defaults(ROOT.parents[1] / "runnuo")
 
 
 def expected_files(kind, spec, root):

@@ -6,18 +6,18 @@ A maintainer runs one local command to create a private GitHub Release and open 
 
 1. Update the package version in the source manifest and commit to the private `runnuo/nuo-ext-<runtime-id>` repository. Push and check the reviewed main commit. Use three numeric version components and a version newer than the current registration.
 2. Build the release on a trusted build host. Transfer the resulting package directory to the maintainer workstation. Use the runtime ID as the last directory component. For compiled assets, check build provenance separately. Verification of the manifest and package digest cannot prove which code produced a binary.
-3. Use trusted sibling checkouts of [registry](https://github.com/runnuo-hub/registry) and its pinned distribution repositories. In the registry checkout, use `git worktree add target/pages gh-pages` for the deployed channel. The matching Nuo server and official source checkouts are under `../../runnuo` relative to this builder. All paths except the package directory and explicit server override are resolved from the checkout.
+3. Use trusted sibling checkouts of [registry](https://github.com/runnuo-hub/registry) and its pinned distribution repositories. In the registry checkout, use `git worktree add target/pages gh-pages` for the deployed channel. The matching Nuo server and official source checkouts are under `../../runnuo/workspace/` relative to this builder. For the [original flat layout](README.md#workspace), omit `workspace/` in the examples below. All paths except the package directory and explicit server override are resolved from the checkout.
 
 From this directory, preview the update. The command reads GitHub metadata, checks the candidate with the local server and performs no remote writes.
 
 ```sh
-python3 -IB publish.py --package ../../runnuo/nuo-ext-commandcode-goat/dist/commandcode-goat
+python3 -IB publish.py --package ../../runnuo/workspace/nuo-ext-commandcode-goat/dist/commandcode-goat
 ```
 
 After reviewing the candidate, run the same command with `--apply`.
 
 ```sh
-python3 -IB publish.py --package ../../runnuo/nuo-ext-commandcode-goat/dist/commandcode-goat --apply
+python3 -IB publish.py --package ../../runnuo/workspace/nuo-ext-commandcode-goat/dist/commandcode-goat --apply
 ```
 
 Use `--server /path/to/nuo-server` to select a compatible verifier. Authenticate GitHub CLI with read access to both repositories. The publisher checks the repository roles for each planned operation before writing. Credentials must also allow the corresponding API requests. No repository deletion permission is required.
