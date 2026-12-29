@@ -26,6 +26,21 @@ class PinnedSources(unittest.TestCase):
         self.work.mkdir()
         self.git("init", "--quiet", "--initial-branch=main", "--object-format=sha1")
 
+    def test_reuse_is_bound_to_both_source_and_approved_binary(self):
+        binary = b"reviewed"
+        package = dict(id="sample", kind="workflow", commit="a" * 40,
+                       files={"app.wasm": rebuild.sha(binary)})
+        previous = {"sample": package}
+        artifact = self.work / "sample/app.wasm"
+        artifact.parent.mkdir()
+        artifact.write_bytes(binary)
+        self.assertEqual(rebuild.reusable_code(package, previous, self.work), binary)
+        changed = dict(package, commit="b" * 40)
+        self.assertIsNone(rebuild.reusable_code(changed, previous, self.work))
+        artifact.write_bytes(b"unreviewed")
+        with self.assertRaisesRegex(ValueError, "binary changed"):
+            rebuild.reusable_code(package, previous, self.work)
+
     def git(self, *args, data=b""):
         return subprocess.check_output(
             ["git", "-C", self.repo, *args], input=data,

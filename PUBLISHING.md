@@ -1,5 +1,7 @@
 # Publish an official extension update
 
+For new distributions, including packages split from a shared source checkout, use [Hub intake](https://github.com/runnuo-hub/hub) and the [schema 3 review guide](../registry/candidates/schema3/README.md). The command below is for updates to existing distributions with a dedicated source repository. Shared-source packages require a separate reviewed recipe change per public ID.
+
 A maintainer runs one local command to create a private GitHub Release and open a pull request in the public recipe repository. The release command has no background process, stored tokens, webhooks or automatic merge. Use a trusted workstation with Python 3.12 or newer, Git, OpenSSL 3 and GitHub CLI authenticated to github.com. Keep the registry signing key separate from the publication process.
 
 ## Prepare

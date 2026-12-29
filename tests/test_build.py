@@ -37,6 +37,37 @@ class BuildTests(unittest.TestCase):
         return build.build(build.validate(self.registry), "unused", self.out, 2, 14,
                            artifacts=self.artifacts)
 
+    def test_data_packages_are_verified_without_running_code(self):
+        self.registry.update(schema=2, package=[])
+        for kind, name, filename, declaration in (
+            ("skill", "docs", "SKILL.md",
+             b"---\nname: docs\ndescription: Read this\nmetadata:\n  version: '1.0.0'\n---\nHello."),
+            ("bundle", "suite", "bundle.toml",
+             b'schema_version=1\nid="suite"\nname="Suite"\nversion="1.0.0"\ndescription="Docs"\n'
+             b'[members]\nskills=["docs"]'),
+        ):
+            folder = self.artifacts / name
+            folder.mkdir()
+            (folder / filename).write_bytes(declaration)
+            files = {filename: build.sha(declaration)}
+            if kind == "skill":
+                (folder / "scripts").mkdir()
+                script = b"raise AssertionError()"
+                (folder / "scripts/check.py").write_bytes(script)
+                files["scripts/check.py"] = build.sha(script)
+            self.registry["package"].append(dict(
+                self.item, id=name, kind=kind, target="any", files=files,
+                digest=build.catalog.content_digest(kind, files)))
+        with patch.object(build, "server_receipt", side_effect=AssertionError):
+            self.run_build()
+        result = json.loads((self.out / "catalog.json").read_bytes())
+        self.assertEqual(result["schema"], 3)
+        for entry in result["entries"]:
+            self.assertEqual(entry["target"], "any")
+            self.assertEqual(entry["provides"], {"skills": ["docs"]})
+            self.assertEqual(entry["exports"], [])
+            self.assertEqual(entry["dependencies"], [])
+
     def test_sources_and_server_use_the_same_layout(self):
         org = self.work / "runnuo"
         binary = Path("target/debug/nuo-server")

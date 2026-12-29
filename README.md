@@ -6,6 +6,12 @@ See [Publishing an official extension update](PUBLISHING.md) for the separate ma
 
 The [agent validation workflow](.github/workflows/verify-agent.yml) runs in each official agent's source repository with read-only access. It checks the repository ID, manifest and prompt against the published schema v5 SDK. The released SDK's packaging helper still looks for `role.toml`, so CI uses the protocol validator directly on `agent.toml`. The local release check uses the matching Nuo server to verify the actual package.
 
+## Native packages
+
+Registration schema 2 builds a schema 3 catalog. Supply the reviewed registration to both `rebuild.py --registry FILE` and `build.py --registry FILE`. PyYAML 6 must be available to isolated Python when reviewing Skills. The builder reads native manifests, verifies host packages and workflow cases, derives operation and membership lists and resolves the typed dependency graph. Skills and declarative bundles are data packages. Neither their instructions nor scripts execute during packaging.
+
+`migrate.py` compares the last composite registration and artifact tree with reviewed source checkouts. Its fresh, unsigned output contains proposed inputs, split artifacts, recipes and the website link map. An uncommitted native declaration produces a pending source pin which cannot enter a release. Follow the [registry review guide](../registry/candidates/schema3/README.md) to review the split and independently rebuild it before release.
+
 ## Workspace
 
 Place a trusted local checkout of the Nuo registry at `../registry` before running the builder or tests. Both the builder and the release verifier import its `review.py` module. Review that checkout as executable code. The `--registry` option selects a registration file and leaves the module location unchanged.

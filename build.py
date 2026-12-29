@@ -25,9 +25,11 @@ if not (REGISTRY / "review.py").is_file():
     raise ImportError("Check out the trusted Nuo registry at ../registry before running the builder.")
 sys.path.insert(0, str(REGISTRY))
 try:
+    import catalog
+    from artwork import validate_png
     from review import (
         ID, INDEX_LIMIT, MANIFEST, PACKAGE_LIMIT, Invalid, directory, inspect_file,
-        read_registry, regular, render_registry, require, sha, validate,
+        read_registry, regular, render_registry, require, sha, validate, validate_paths,
     )
 finally:
     sys.path.pop(0)
@@ -47,11 +49,15 @@ DEFAULT_SOURCES, DEFAULT_SERVER = workspace_defaults(ROOT.parents[1] / "runnuo")
 def expected_files(kind, spec, root):
     files = {MANIFEST[kind]}
     if spec.get("icon"):
+        require(spec["icon"] == "icon.png", "Expected the native icon.png")
         files.add("icon.png")
+    if kind == "skill":
+        # The prevalidated file list is the resource declaration for a Skill.
+        files.update(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file())
     if kind == "provider" and "wasm" in spec:
         require(spec["wasm"]["module"] == "plugin.wasm", "Invalid provider module")
         files.add("plugin.wasm")
-    elif kind == "role" and "prompt_file" in spec:
+    elif kind in {"agent", "role"} and "prompt_file" in spec:
         require(spec["prompt_file"] == "prompt.md", "Invalid agent prompt")
         files.add("prompt.md")
     elif kind == "tool":
@@ -130,18 +136,26 @@ def stage(package, source, work, objects, server, propose=False, *, propose_dige
         if not propose:
             (objects / actual).write_bytes(data)
         files.append(dict(path=path, size=len(data), sha256=actual))
-    spec = tomllib.loads((snapshot / MANIFEST[kind]).read_text(encoding="utf-8"))
+    spec = catalog.manifest(kind, (snapshot / MANIFEST[kind]).read_bytes())
+    if "icon.png" in package["files"]:
+        validate_png((snapshot / "icon.png").read_bytes())
     require(spec["id"] == name and spec["version"] == package["version"],
             f"{name}: registration and manifest disagree")
     require(expected_files(kind, spec, snapshot) == set(package["files"]),
             f"{name}: asset list disagrees with manifest")
-    receipt = server_receipt(server, work, "check", snapshot)
-    expected_kind = "bundle" if kind == "workflow" else kind
-    require(receipt["id"] == name and receipt["kind"] == expected_kind
-            and re.fullmatch("[0-9a-f]{64}", receipt["digest"]), f"{name}: invalid receipt")
+    if kind in {"skill", "bundle"}:
+        digest = catalog.content_digest(kind, package["files"])
+        dependencies = {}
+    else:
+        receipt = server_receipt(server, work, "check", snapshot)
+        expected_kind = {"workflow": "bundle", "agent": "role"}.get(kind, kind)
+        require(receipt["id"] == name and receipt["kind"] == expected_kind
+                and re.fullmatch("[0-9a-f]{64}", receipt["digest"]), f"{name}: invalid receipt")
+        dependencies = receipt["dependencies"]
+        digest = receipt["digest"]
     if propose_digest or (propose and kind in {"tool", "workflow", "extension"}):
-        package["digest"] = receipt["digest"]
-    require(receipt["digest"] == package["digest"], f"{name}: package digest changed")
+        package["digest"] = digest
+    require(digest == package["digest"], f"{name}: package digest changed")
     endpoint = spec.get("root_url", "")
     if kind == "provider":
         parsed = urlsplit(endpoint)
@@ -150,10 +164,12 @@ def stage(package, source, work, objects, server, propose=False, *, propose_dige
     entry = dict(id=name, kind=kind, name=spec["name"], version=spec["version"],
                  description=spec["description"], publisher=package["publisher"],
                  endpoint=endpoint, static_key=kind == "provider" and "oauth" not in spec.get("auth", {}),
-                 permissions=permissions(spec), dependencies=receipt["dependencies"].get("tools", []),
+                 permissions=permissions(spec), dependencies=dependencies.get("tools", []),
                  files=files, digest=package["digest"])
+    if "target" in package:
+        entry.update(target=package["target"], **catalog.surface(kind, spec))
     if kind in {"workflow", "extension"}:
-        entry["required_agents"] = receipt["dependencies"].get("agents", [])
+        entry["required_agents"] = dependencies.get("agents", [])
         grants = entry["permissions"]
         for member in receipt["provides"].get("agents", []):
             agent = snapshot / "agents" / member / "agent.toml"
@@ -192,29 +208,39 @@ def git_source(repo, revision, relative, work):
     return git_read(repo, work, "cat-file", "blob", f"{revision}:{relative}")
 
 
+def source_path(package, path):
+    return package["subdir"] + "/" + path if "subdir" in package else path
+
+
 def source_package(package, extensions, work):
     repo = directory(extensions / package["source"])
     for path, digest in package["files"].items():
         if not (path.startswith("bin/") or path.endswith(".wasm")):
-            require(sha(git_source(repo, package["commit"], path, work)) == digest,
+            require(sha(git_source(repo, package["commit"], source_path(package, path), work)) == digest,
                     f"{package['id']}: registered files differ from the pinned revision")
     if package["kind"] in {"workflow", "extension"}:
         cases = work / (package["id"] + ".json")
-        cases.write_bytes(git_source(repo, package["commit"], "cases.json", work))
-        return repo
+        data = git_source(repo, package["commit"], "cases.json", work)
+        if "subdir" in package:
+            subset = [c for c in json.loads(data) if c.get("workflow") == package["id"]]
+            require(subset, "Missing member verification cases")
+            data = json.dumps(subset).encode()
+        cases.write_bytes(data)
+        return repo / package.get("subdir", "")
+    if "subdir" in package or package["kind"] in {"bundle", "skill"}:
+        return repo / package.get("subdir", "")
     return directory(directory(repo / "dist") / package["id"])
 
 
 def verify_dependencies(entries, server, work):
-    kinds = {entry["id"]: entry["kind"] for entry in entries}
+    closure = catalog.resolve(entries)
     for entry in entries:
+        if entry["kind"] in {"bundle", "skill"}:
+            continue
         name = entry["id"]
         args = ["verify", work / "packages" / name]
-        for dep in entry["dependencies"]:
-            require(kinds.get(dep) == "tool", f"{name}: required tool is missing")
+        for dep in closure[name]:
             args.extend(["--dependency", work / "packages" / dep])
-        require(set(entry.get("required_agents", [])) <= {"explore"},
-                f"{name}: only the built-in explore agent is supported")
         cases = work / (name + ".json")
         if cases.exists():
             args.extend(["--cases", cases])
@@ -235,6 +261,16 @@ def propose_pins(registry, artifacts, server):
     return render_registry(validate(registry))
 
 
+def write_catalog(registry, entries, out, version, days):
+    require(2 <= version < 2**64 and 1 <= days <= 90, "Invalid revision or expiration")
+    data = {"schema": registry["schema"] + 1, "target": registry["target"], "version": version,
+            "expires": int(time.time()) + days * 86400, "entries": entries}
+    raw = (json.dumps(data, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    require(len(raw) <= INDEX_LIMIT, "Catalog exceeds the client limit")
+    (out / "catalog.json").write_bytes(raw)
+    return raw
+
+
 def build(registry, server, out, version, days, artifacts=None, extensions=DEFAULT_SOURCES):
     require(2 <= version < 2**64 and 1 <= days <= 90, "Invalid revision or expiration")
     require(not out.is_symlink() and (not out.exists() or (out.is_dir() and not any(out.iterdir()))),
@@ -251,11 +287,7 @@ def build(registry, server, out, version, days, artifacts=None, extensions=DEFAU
                       else source_package(item, extensions, work))
             entries.append(stage(item, source, work, objects, server))
         verify_dependencies(entries, server, work)
-        data = {"schema": 2, "target": registry["target"], "version": version,
-                "expires": int(time.time()) + days * 86400, "entries": entries}
-        raw = (json.dumps(data, sort_keys=True, separators=(",", ":")) + "\n").encode()
-        require(len(raw) <= INDEX_LIMIT, "Catalog exceeds the client limit")
-        (objects.parent / "catalog.json").write_bytes(raw)
+        raw = write_catalog(registry, entries, objects.parent, version, days)
         os.replace(objects.parent, out)
     return sha(raw)
 

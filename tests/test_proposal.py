@@ -61,6 +61,16 @@ print(json.dumps(dict(id='demo', kind='role', dependencies={{}}, digest=hashlib.
 """)
         self.server.chmod(0o700)
 
+    def test_skill_archive_rejects_unlisted_local_files(self):
+        skill = self.base / "guide"
+        skill.mkdir()
+        (skill / "SKILL.md").write_text(
+            "---\nname: guide\ndescription: A guide\nversion: '1.0.0'\n---\nRead it.")
+        (skill / ".local").write_text("private")
+        with self.assertRaises(Invalid):
+            proposal.archive(skill, self.base / "guide.tar.gz")
+        self.assertFalse((self.base / "guide.tar.gz").exists())
+
     def git(self, *args, data=b""):
         return subprocess.check_output(
             ["git", "-C", self.repo, *args], input=data,

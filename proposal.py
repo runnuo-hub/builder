@@ -44,7 +44,7 @@ def _baseline(root, name):
     canonical = json.dumps(entries, sort_keys=True, separators=(",", ":")).encode()
     require(sha(canonical) == regular(root, "entries.sha256", 128).decode().strip(),
             "Reviewed entries and deployed catalog differ")
-    require(catalog["schema"] == 2 and catalog["target"] == registry["target"]
+    require(catalog["schema"] == registry["schema"] + 1 and catalog["target"] == registry["target"]
             and len(entries) == len(packages) and {e["id"] for e in entries} == packages.keys(),
             "Unexpected catalog target or package list")
     entry = next(e for e in entries if e["id"] == name)
@@ -111,10 +111,12 @@ def _candidate(package, source, revision, work, objects, package_dir):
         _inspect(path, data)
         # A checked-in build product can predate the remapped release build.
         if not (path.startswith("bin/") or path.endswith(".wasm")):
-            require(sizes.get(path) == len(data)
-                    and build.git_source(source, revision, path, work) == data,
+            require(sizes.get(build.source_path(package, path)) == len(data)
+                    and build.git_source(source, revision, build.source_path(package, path), work) == data,
                     "Release files differ from the specified source commit")
-        if Path(path).name in MANIFEST.values():
+        if path == "SKILL.md":
+            version = build.catalog.skill_manifest(data)["version"]
+        elif Path(path).name in MANIFEST.values():
             old = regular(objects, pin, PACKAGE_LIMIT)
             require(sha(old) == pin, "Unverified baseline manifest")
             proposed = _check_manifest(old, data)
@@ -137,12 +139,14 @@ def _archive_paths(root):
     manifests = [m for m in set(MANIFEST.values()) if (root / m).exists()]
     require(len(manifests) == 1, "Expected exactly one package manifest")
     manifest = manifests[0]
-    spec = tomllib.loads(regular(root, manifest, 1024 * 1024).decode())
+    raw = regular(root, manifest, 1024 * 1024)
+    spec = build.catalog.skill_manifest(raw) if manifest == "SKILL.md" else tomllib.loads(raw.decode())
     require(spec["id"] == name, "Package directory and manifest ID disagree")
     kind = next(k for k, m in MANIFEST.items() if m == manifest)
     if manifest == "plugin.toml":
         kind = "extension" if "provides" in spec else "workflow"
     paths = build.expected_files(kind, spec, root)
+    build.validate_paths(name, kind, paths)
     build.artifact_tree(root.parent, {"id": name, "files": paths})
     return sorted(paths)
 
@@ -171,7 +175,7 @@ def archive(package_dir: Path, destination: Path):
 
 def _recipe(identity, entry, target):
     data = dict(id=identity, runtime_id=entry["id"], kind=entry["kind"],
-                version=entry["version"], target=target, digest=entry["digest"])
+                version=entry["version"], target=entry.get("target", target), digest=entry["digest"])
     lines = ["schema = 1", *(f"{key} = {json.dumps(value)}" for key, value in data.items()),
              "", "[files]"]
     lines.extend(f'{json.dumps(f["path"])} = "{f["sha256"]}"' for f in entry["files"])

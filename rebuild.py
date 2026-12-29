@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 from build import (
     DEFAULT_REGISTRY, DEFAULT_SERVER, DEFAULT_SOURCES, PACKAGE_LIMIT, Invalid, directory,
-    git_read, git_source, read_registry, regular, require, sha, source_package, stage, verify_dependencies,
+    git_read, git_source, read_registry, regular, require, sha, source_package, source_path, stage, verify_dependencies,
 )
 
 WASM = "wasm32-unknown-unknown"
@@ -146,16 +146,37 @@ def compile_package(item, repo, work, jobs):
     if wasm:
         command.extend(["--target", WASM])
     subprocess.run(command, cwd=repo, env=env, check=True)
-    artifact = f"{WASM}/release/nuo_app_{name.replace('-', '_')}.wasm" if wasm else f"release/nuo-tool-{name}"
+    artifact = f"{WASM}/release/nuo_app_{item['source'].removeprefix('nuo-ext-').replace('-', '_')}.wasm" if wasm else f"release/nuo-tool-{name}"
     return regular(directory(cache), artifact, PACKAGE_LIMIT)
 
 
-def rebuild(extensions, out, jobs, server):
+def reusable_code(package, previous, artifacts):
+    """Carry unchanged binaries forward only across identical reviewed source and file pins."""
+    old = previous.get(package["id"])
+    if not old or any(old.get(key) != package.get(key) for key in
+                      ("kind", "source", "subdir", "commit", "version", "files", "digest")):
+        return None
+    paths = [path for path in old["files"] if path.startswith("bin/") or path == "app.wasm"]
+    if len(paths) != 1:
+        return None
+    path = paths[0]
+    code = regular(artifacts / old["id"], path, PACKAGE_LIMIT)
+    require(sha(code) == old["files"][path], "Previous approved binary changed")
+    return code
+
+
+def rebuild(extensions, out, jobs, server, registry=DEFAULT_REGISTRY, reuse=None):
     require(1 <= jobs <= 256, "Invalid parallel job count")
     require(not out.is_symlink() and (not out.exists() or (out.is_dir() and not any(out.iterdir()))),
             "Use a new or empty output directory")
     sources = directory(extensions).resolve()
-    packages = read_registry(DEFAULT_REGISTRY)["package"]
+    packages = read_registry(registry)["package"]
+    previous = {}
+    if reuse is not None:
+        require(registry.resolve() != DEFAULT_REGISTRY.resolve(),
+                "Provide the candidate registration separately from the approved one")
+        directory(reuse)
+        previous = {p["id"]: p for p in read_registry(DEFAULT_REGISTRY)["package"]}
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / "target") as temp, \
             tempfile.TemporaryDirectory(dir=out.parent) as stage_dir:
@@ -166,21 +187,22 @@ def rebuild(extensions, out, jobs, server):
             name = item["id"]
             repo = directory(sources / item["source"])
             dest = tree / name
-            rebuild_code = item["kind"] in {"tool", "workflow", "extension"}
+            rebuild_code = any(p.startswith("bin/") or p.endswith("app.wasm") for p in item["files"])
             if rebuild_code:
-                binary = compile_package(item, repo, work, jobs)
+                binary = reusable_code(item, previous, reuse)
+                if binary is None:
+                    binary = compile_package(item, repo, work, jobs)
             else:
                 prepared = source_package(item, sources, work)
-            if item["kind"] in {"extension", "workflow"}:
-                case = git_source(repo, item["commit"], "cases.json", work)
-                (work / f"{name}.json").write_bytes(case)
+            if rebuild_code and item["kind"] in {"extension", "workflow"}:
+                source_package(item, sources, work)
             for path in item["files"]:
                 if not rebuild_code:
                     data = regular(prepared, path, PACKAGE_LIMIT)
                 elif path.startswith("bin/") or path.endswith("app.wasm"):
                     data = binary
                 else:
-                    data = git_source(repo, item["commit"], path, work)
+                    data = git_source(repo, item["commit"], source_path(item, path), work)
                 file = dest / path
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_bytes(data)
@@ -195,13 +217,16 @@ def rebuild(extensions, out, jobs, server):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--reuse-approved", type=Path, metavar="DIR",
+                        help="Reuse unchanged pinned binaries from the active approved artifact tree")
+    parser.add_argument("--registry", type=Path, default=DEFAULT_REGISTRY)
     parser.add_argument("--extensions", type=Path, default=DEFAULT_SOURCES)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--jobs", type=int, default=7)
     parser.add_argument("--server", type=Path, default=DEFAULT_SERVER)
     args = parser.parse_args()
     (ROOT / "target").mkdir(exist_ok=True)
-    rebuild(args.extensions, args.out, args.jobs, args.server.resolve(strict=True))
+    rebuild(args.extensions, args.out, args.jobs, args.server.resolve(strict=True), args.registry, args.reuse_approved)
 
 
 if __name__ == "__main__":
