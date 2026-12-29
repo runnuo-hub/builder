@@ -1,6 +1,12 @@
 # Publish an official extension update
 
-For new distributions, including packages split from a shared source checkout, use [Hub intake](https://github.com/runnuo-hub/hub) and the [schema 3 review guide](../registry/candidates/schema3/README.md). The command below is for updates to existing distributions with a dedicated source repository. Shared-source packages require a separate reviewed recipe change per public ID.
+## First submissions
+
+Follow [Hub intake](https://github.com/runnuo-hub/hub#official-first-submissions). With owner authorization, maintainers may accept new official packages, including split members, directly into the individual recipe repositories on `main` without an intake PR. Verify the Runnuo source repository, pinned commit and subdirectory, exact artifact inventory and digest, permissions, dependencies, redistribution rights and notices. Check each recipe against the candidate catalog and pin its committed files in the registry. Signing and runtime grants remain separate decisions. External publishers submit one intake PR per new distribution.
+
+## Updates to registered packages
+
+`publish.py --package` handles version updates for existing official distributions with a dedicated source repository. Shared-source packages require a separate reviewed recipe change per public ID. The `--seed` mode imports existing signed releases only. Neither mode provisions recipe repositories.
 
 A maintainer runs one local command to create a private GitHub Release and open a pull request in the public recipe repository. The release command has no background process, stored tokens, webhooks or automatic merge. Use a trusted workstation with Python 3.12 or newer, Git, OpenSSL 3 and GitHub CLI authenticated to github.com. Keep the registry signing key separate from the publication process.
 
