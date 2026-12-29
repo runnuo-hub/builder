@@ -1,6 +1,6 @@
 # Nuo Hub builder
 
-Build an unsigned Linux x86-64 catalog from reviewed extension packages. The builder checks the registered file hashes, asks the local Nuo server to validate each private snapshot and verifies package dependencies before writing a catalog. Keep signing keys and publication credentials off the build host.
+Build an unsigned Linux x86-64 catalog from reviewed extension packages. The builder checks the registered file hashes, asks the local Nuo server to validate each private snapshot and verifies package dependencies before writing a catalog. Keep signing keys and publication credentials off the build host; see [the registry signing key guide](../registry/README.md#stage-the-next-release) for the offline Ed25519 key convention (`~/.config/nuo-registry/stable.pem`) and signing steps.
 
 See [Publishing an official extension update](PUBLISHING.md) for the separate maintainer command that creates a private release and a public recipe pull request.
 
@@ -37,12 +37,12 @@ python3 -IB -m unittest discover -s tests -v
 
 ## Build from prepared packages
 
-With the reviewed registry, a matching server and the prepared packages, this step works without Git or extension source repositories. Supply `--server PATH` or `--registry FILE` for a different local verifier or registration file. Choose a revision higher than the published revision. This example uses revision 3.
+With the reviewed registry, a matching server and the prepared packages, this step works without Git or extension source repositories. Supply `--server PATH` or `--registry FILE` for a different local verifier or registration file. Choose a revision higher than the published revision. This example uses revision 4.
 
 ```sh
 python3 -IB build.py --artifacts ../registry/target/clean \
-  --out target/r3 --version 3 --days 14
-python3 -m json.tool target/r3/catalog.json
+  --out target/r4 --version 4 --days 89
+python3 -m json.tool target/r4/catalog.json
 ```
 
 The output contains `catalog.json` and `objects/<sha256>`. Shared files are stored once. Expiry may range from 1 to 90 days. The registry verifies the reviewed entry list and signs the exact catalog bytes in a separate release step.
