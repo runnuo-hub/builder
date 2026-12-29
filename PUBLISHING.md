@@ -6,7 +6,7 @@ Follow [Hub intake](https://github.com/runnuo-hub/hub#official-first-submissions
 
 ## Updates to registered packages
 
-`publish.py --package` handles version updates for existing official distributions with a dedicated source repository. Shared-source packages require a separate reviewed recipe change per public ID. The `--seed` mode imports existing signed releases only. Neither mode provisions recipe repositories.
+`publish.py --package` handles version updates for existing official distributions with a dedicated source repository. Repository-wide tags require a sole registered package at the root of `nuo-ext-<runtime-id>`. For shared sources, review each package at its pinned path and commit its recipe separately under the [official intake procedure](https://github.com/runnuo-hub/hub#official-first-submissions). The `--seed` mode imports existing signed releases only. Neither mode provisions recipe repositories.
 
 A maintainer runs one local command to create a private GitHub Release and open a pull request in the public recipe repository. The release command has no background process, stored tokens, webhooks or automatic merge. Use a trusted workstation with Python 3.12 or newer, Git, OpenSSL 3 and GitHub CLI authenticated to github.com. Keep the registry signing key separate from the publication process.
 
@@ -16,7 +16,7 @@ A maintainer runs one local command to create a private GitHub Release and open 
 2. Build the release on a trusted build host. Transfer the resulting package directory to the maintainer workstation. Use the runtime ID as the last directory component. For compiled assets, check build provenance separately. Verification of the manifest and package digest cannot prove which code produced a binary.
 3. Use trusted sibling checkouts of [registry](https://github.com/runnuo-hub/registry) and its pinned distribution repositories. In the registry checkout, use `git worktree add target/pages gh-pages` for the deployed channel. The matching Nuo server and official source checkouts are under `../../runnuo/workspace/` relative to this builder. For the [original flat layout](README.md#workspace), omit `workspace/` in the examples below. All paths except the package directory and explicit server override are resolved from the checkout.
 
-From this directory, preview the update. The command reads GitHub metadata, checks the candidate with the local server and performs no remote writes.
+From this directory, preview the update. The command reads GitHub metadata, validates the candidate using the builder and performs no remote writes.
 
 ```sh
 python3 -IB publish.py --package ../../runnuo/workspace/nuo-ext-commandcode-goat/dist/commandcode-goat
@@ -52,4 +52,4 @@ After creating a private release, the publisher checks the recipe repository and
 
 ## Import an existing signed release
 
-During migration, use `python3 -IB publish.py --seed commandcode-goat` or `--seed all` to check existing registrations. Add `--apply` to create missing private releases. This path checks the signed channel, the pinned source revisions, reviewed object hashes and registered recipes. An existing registration needs no public update PR. The tag points at the source commit recorded in the registry, even when a later commit has changed the workspace layout.
+During migration, use `python3 -IB publish.py --seed commandcode-goat` or `--seed all` to check existing registrations. Bulk import verifies the complete signed channel and all registered recipes, then reports and skips packages without dedicated sources. An explicit request for one of these packages stops before any remote operation. Add `--apply` to create missing private releases for eligible packages. This path checks the signed channel, the pinned source revisions, reviewed object hashes and registered recipes. An existing registration needs no public update PR. The tag points at the source commit recorded in the registry, even when a later commit has changed the workspace layout.

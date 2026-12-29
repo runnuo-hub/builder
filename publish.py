@@ -2,6 +2,7 @@
 """Publish one private release and propose the public recipe update for human review."""
 import argparse
 import base64
+from collections import Counter
 import hashlib
 import json
 import os
@@ -203,7 +204,7 @@ def publish(info, revision, registration, output, seed, apply):
         require_write(private)
         gh("release", "create", tag, str(archive), "-R", private["nameWithOwner"],
            "--target", revision, "--title", runtime + " " + tag,
-           "--notes", "Reviewed Linux x86-64 package. Digest `" + info["digest"] + "`.")
+           "--notes", "Reviewed Nuo package. Digest `" + info["digest"] + "`.")
         private, public, pr = inspect_targets()
         existing = existing_release(private, tag, revision, archive)
         require(existing, "Release publication has not completed. Retry the same command")
@@ -215,21 +216,38 @@ def publish(info, revision, registration, output, seed, apply):
     print(f"{runtime} {tag} · verified private release · {pr}", flush=True)
 
 
+def release_sources(packages, selected):
+    """A repository-wide version tag may only represent one dedicated package."""
+    counts = Counter(p["source"] for p in packages)
+    require(selected is None or any(p["id"] == selected for p in packages),
+            "Unknown runtime ID")
+    sources = {}
+    for package in packages:
+        runtime, source = package["id"], package["source"]
+        if selected is not None and selected != runtime:
+            continue
+        if source != "nuo-ext-" + runtime or "subdir" in package or counts[source] != 1:
+            require(selected is None, "Use per-package review for shared sources")
+            print(f"{runtime} · skipped private release · per-package review required", flush=True)
+            continue
+        sources[runtime] = package
+    return sources
+
+
 def seed_releases(selected, apply):
     from proposal import archive
     site = REGISTRY / "target/pages"
     index = release.verify(lambda name, size: regular(site, name, size))
     check_inputs(REGISTRY, index)
-    packages = {p["id"]: p for p in read_registry(REGISTRY / "registry.toml")["package"]}
+    packages = release_sources(read_registry(REGISTRY / "registry.toml")["package"],
+                               None if selected == "all" else selected)
     approved = pins(REGISTRY)["packages"]
-    require(selected == "all" or selected in packages, "Unknown runtime ID")
     for entry in index["entries"]:
         runtime = entry["id"]
-        if selected not in ("all", runtime):
+        if runtime not in packages:
             continue
         record = approved[runtime]
         pkg = packages[runtime]
-        require(pkg["source"] == "nuo-ext-" + runtime, "Unexpected private repository")
         commit = pkg["commit"]
         # The pin may precede workspace-only layout changes on main.
         subprocess.run(["git", "-C", DEFAULT_SOURCES / pkg["source"], "merge-base", "--is-ancestor",
@@ -262,8 +280,9 @@ def main():
     from proposal import prepare
     runtime = args.package.name
     require(re.fullmatch(ID, runtime), "Invalid package ID")
+    package = release_sources(read_registry(REGISTRY / "registry.toml")["package"], runtime)[runtime]
     registration = pins(REGISTRY)["packages"][runtime]
-    source = DEFAULT_SOURCES / ("nuo-ext-" + runtime)
+    source = DEFAULT_SOURCES / package["source"]
     commit = source_commit(source)
     with tempfile.TemporaryDirectory() as tmp:
         output = Path(tmp)

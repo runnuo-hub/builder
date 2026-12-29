@@ -93,24 +93,25 @@ print(json.dumps(dict(id='demo', kind='role', dependencies={{}}, digest=hashlib.
         files = {name: sha(data) for name, data in self.files.items()}
         for data in self.files.values():
             (self.channel / "objects" / sha(data)).write_bytes(data)
-        package = dict(id="demo", kind="role", publisher="Runnuo", version="1.0.0",
+        package = dict(id="demo", kind="agent", target="any", publisher="Runnuo", version="1.0.0",
                        source=self.repo.name, commit=self.commit(), digest="a" * 64, files=files)
-        registry = dict(schema=1, target=TARGET, package=[package])
+        registry = dict(schema=2, target=TARGET, package=[package])
         (self.registry / "registry.toml").write_text(build.render_registry(registry))
-        entry = dict(id="demo", kind="role", publisher="Runnuo", version="1.0.0",
+        entry = dict(id="demo", kind="agent", target="any", publisher="Runnuo", version="1.0.0",
+                     provides={"agents": ["demo"]}, exports=[],
                      name="Demo", description="Fixture", endpoint="", static_key=False,
                      permissions=["Workspace confined"], dependencies=[], digest=package["digest"],
                      files=[dict(path=k, sha256=pin, size=len(self.files[k])) for k, pin in files.items()])
-        catalog = dict(schema=2, target=TARGET, entries=[entry], version=2, expires=1800000000)
+        catalog = dict(schema=3, target=TARGET, entries=[entry], version=2, expires=1800000000)
         (self.channel / "catalog.json").write_text(json.dumps(catalog))
         canonical = json.dumps([entry], sort_keys=True, separators=(",", ":")).encode()
         (self.registry / "entries.sha256").write_text(sha(canonical))
         (self.recipe / "package.toml").write_text(f'''schema = 1
 id = "{IDENTITY}"
 runtime_id = "demo"
-kind = "role"
+kind = "agent"
 version = "1.0.0"
-target = "{TARGET}"
+target = "any"
 digest = "{package['digest']}"
 [files]
 "agent.toml" = "{files['agent.toml']}"

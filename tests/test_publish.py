@@ -108,6 +108,23 @@ class PublicationTests(unittest.TestCase):
     def run_release(self, apply=True, seed=False):
         publish.publish(self.info, self.commit, self.pins, self.out, seed, apply)
 
+    def test_seed_all_only_releases_dedicated_sources(self):
+        packages = [dict(id="test", source="nuo-ext-test"),
+                    dict(id="scout", source="nuo-ext-scout", subdir="agents/scout"),
+                    dict(id="scout-suite", source="nuo-ext-scout"),
+                    dict(id="quick", source="nuo-ext-quick", subdir="workflows/quick"),
+                    dict(id="docs", source="nuo-lib", subdir="examples/skills/docs"),
+                    dict(id="suite", source="nuo-ext-suite"),
+                    dict(id="other", source="nuo-ext-suite", subdir="agents/other")]
+        with patch("builtins.print") as output:
+            self.assertEqual(publish.release_sources(packages, None), {"test": packages[0]})
+        self.assertEqual(output.call_count, len(packages) - 1)
+        for package in packages[1:]:
+            with self.subTest(package=package), self.assertRaisesRegex(publish.Invalid, "per-package"):
+                publish.release_sources(packages, package["id"])
+        self.assertEqual(publish.release_sources(packages, "test"), {"test": packages[0]})
+        self.assertEqual(self.actions, [])
+
     def test_preview_read_only_then_retry_without_duplicate(self):
         with patch.dict(self.public, viewerPermission="READ"), patch.dict(self.private, viewerPermission="READ"):
             self.run_release(apply=False)

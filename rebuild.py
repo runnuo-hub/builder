@@ -20,7 +20,8 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 from build import (
     DEFAULT_REGISTRY, DEFAULT_SERVER, DEFAULT_SOURCES, PACKAGE_LIMIT, Invalid, directory,
-    git_read, git_source, read_registry, regular, require, sha, source_package, source_path, stage, verify_dependencies,
+    git_read, git_source, read_registry, rebuildable, regular, require, sha, source_package,
+    source_path, stage, verify_dependencies,
 )
 
 WASM = "wasm32-unknown-unknown"
@@ -156,7 +157,7 @@ def reusable_code(package, previous, artifacts):
     if not old or any(old.get(key) != package.get(key) for key in
                       ("kind", "source", "subdir", "commit", "version", "files", "digest")):
         return None
-    paths = [path for path in old["files"] if path.startswith("bin/") or path == "app.wasm"]
+    paths = [path for path in old["files"] if rebuildable(old["kind"], path)]
     if len(paths) != 1:
         return None
     path = paths[0]
@@ -187,7 +188,7 @@ def rebuild(extensions, out, jobs, server, registry=DEFAULT_REGISTRY, reuse=None
             name = item["id"]
             repo = directory(sources / item["source"])
             dest = tree / name
-            rebuild_code = any(p.startswith("bin/") or p.endswith("app.wasm") for p in item["files"])
+            rebuild_code = any(rebuildable(item["kind"], p) for p in item["files"])
             if rebuild_code:
                 binary = reusable_code(item, previous, reuse)
                 if binary is None:
@@ -199,7 +200,7 @@ def rebuild(extensions, out, jobs, server, registry=DEFAULT_REGISTRY, reuse=None
             for path in item["files"]:
                 if not rebuild_code:
                     data = regular(prepared, path, PACKAGE_LIMIT)
-                elif path.startswith("bin/") or path.endswith("app.wasm"):
+                elif rebuildable(item["kind"], path):
                     data = binary
                 else:
                     data = git_source(repo, item["commit"], source_path(item, path), work)

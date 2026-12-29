@@ -110,13 +110,13 @@ def _candidate(package, source, revision, work, objects, package_dir):
         remaining -= len(data)
         _inspect(path, data)
         # A checked-in build product can predate the remapped release build.
-        if not (path.startswith("bin/") or path.endswith(".wasm")):
+        if build.source_asset(package["kind"], path):
             require(sizes.get(build.source_path(package, path)) == len(data)
                     and build.git_source(source, revision, build.source_path(package, path), work) == data,
                     "Release files differ from the specified source commit")
         if path == "SKILL.md":
             version = build.catalog.skill_manifest(data)["version"]
-        elif Path(path).name in MANIFEST.values():
+        elif path == root or (package["kind"] == "extension" and Path(path).name in MANIFEST.values()):
             old = regular(objects, pin, PACKAGE_LIMIT)
             require(sha(old) == pin, "Unverified baseline manifest")
             proposed = _check_manifest(old, data)
@@ -140,9 +140,9 @@ def _archive_paths(root):
     require(len(manifests) == 1, "Expected exactly one package manifest")
     manifest = manifests[0]
     raw = regular(root, manifest, 1024 * 1024)
-    spec = build.catalog.skill_manifest(raw) if manifest == "SKILL.md" else tomllib.loads(raw.decode())
-    require(spec["id"] == name, "Package directory and manifest ID disagree")
     kind = next(k for k, m in MANIFEST.items() if m == manifest)
+    spec = build.catalog.manifest(kind, raw)
+    require(spec["id"] == name, "Package directory and manifest ID disagree")
     if manifest == "plugin.toml":
         kind = "extension" if "provides" in spec else "workflow"
     paths = build.expected_files(kind, spec, root)

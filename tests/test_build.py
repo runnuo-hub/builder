@@ -68,6 +68,13 @@ class BuildTests(unittest.TestCase):
             self.assertEqual(entry["exports"], [])
             self.assertEqual(entry["dependencies"], [])
 
+    def test_skill_wasm_resources_require_exact_source_pins(self):
+        self.assertTrue(build.source_asset("skill", "assets/app.wasm"))
+        self.assertFalse(build.rebuildable("skill", "assets/app.wasm"))
+        self.assertTrue(build.rebuildable("workflow", "app.wasm"))
+        self.assertFalse(build.source_asset("provider", "plugin.wasm"))
+        self.assertFalse(build.rebuildable("provider", "plugin.wasm"))
+
     def test_sources_and_server_use_the_same_layout(self):
         org = self.work / "runnuo"
         binary = Path("target/debug/nuo-server")
@@ -93,9 +100,21 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(registry, tomllib.loads(build.render_registry(registry)))
         by_id = {p["id"]: p for p in registry["package"]}
         self.assertEqual(by_id["review"]["kind"], "workflow")
-        self.assertEqual(by_id["scout"]["kind"], "extension")
-        self.assertIn("workflows/quick-check/plugin.toml", by_id["preflight"]["files"])
-        self.assertNotIn("workflows/quick-check/app.wasm", by_id["preflight"]["files"])
+        if registry["schema"] == 1:
+            self.assertEqual(by_id["scout"]["kind"], "extension")
+            self.assertIn("workflows/quick-check/plugin.toml", by_id["preflight"]["files"])
+            self.assertNotIn("workflows/quick-check/app.wasm", by_id["preflight"]["files"])
+            return
+        self.assertEqual(by_id["scout"]["kind"], "agent")
+        self.assertEqual(by_id["scout-monitor"]["kind"], "workflow")
+        self.assertEqual(by_id["quick-check"]["kind"], "workflow")
+        self.assertIn("plugin.toml", by_id["quick-check"]["files"])
+        self.assertNotIn("app.wasm", by_id["quick-check"]["files"])
+        for name in ("scout-suite", "preflight-suite"):
+            self.assertEqual(by_id[name]["kind"], "bundle")
+            self.assertIn("bundle.toml", by_id[name]["files"])
+        self.assertEqual(by_id["release-review"]["kind"], "skill")
+        self.assertIn("SKILL.md", by_id["release-review"]["files"])
 
     def test_invalid_pins_duplicate_ids_and_extra_paths_fail_closed(self):
         for field, bad in (("source", "../repo"), ("digest", "0" * 63), ("commit", "main"),

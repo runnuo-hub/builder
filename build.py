@@ -46,6 +46,17 @@ def workspace_defaults(org):
 DEFAULT_SOURCES, DEFAULT_SERVER = workspace_defaults(ROOT.parents[1] / "runnuo")
 
 
+def rebuildable(kind, path):
+    """Only executable entry points are produced by the local Cargo rebuild."""
+    return ((kind == "tool" and path.startswith("bin/"))
+            or (kind == "workflow" and path == "app.wasm")
+            or (kind == "extension" and path.endswith("/app.wasm")))
+
+
+def source_asset(kind, path):
+    return not (rebuildable(kind, path) or (kind == "provider" and path == "plugin.wasm"))
+
+
 def expected_files(kind, spec, root):
     files = {MANIFEST[kind]}
     if spec.get("icon"):
@@ -123,7 +134,7 @@ def stage(package, source, work, objects, server, propose=False, *, propose_dige
         data = regular(source, path, remaining)
         remaining -= len(data)
         actual = sha(data)
-        if propose and (path.endswith("app.wasm") or path.startswith("bin/")):
+        if propose and rebuildable(kind, path):
             package["files"][path] = actual
         else:
             require(actual == pin, f"{name}: changed artifact {path}")
@@ -215,7 +226,7 @@ def source_path(package, path):
 def source_package(package, extensions, work):
     repo = directory(extensions / package["source"])
     for path, digest in package["files"].items():
-        if not (path.startswith("bin/") or path.endswith(".wasm")):
+        if source_asset(package["kind"], path):
             require(sha(git_source(repo, package["commit"], source_path(package, path), work)) == digest,
                     f"{package['id']}: registered files differ from the pinned revision")
     if package["kind"] in {"workflow", "extension"}:

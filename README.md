@@ -1,16 +1,16 @@
 # Nuo Hub builder
 
-Build an unsigned Linux x86-64 catalog from reviewed extension packages. The builder checks the registered file hashes, asks the local Nuo server to validate each private snapshot and verifies package dependencies before writing a catalog. Keep signing keys and publication credentials off the build host; see [the registry signing key guide](../registry/README.md#stage-the-next-release) for the offline Ed25519 key convention (`~/.config/nuo-registry/stable.pem`) and signing steps.
+Build an unsigned Linux x86-64 catalog from reviewed native packages. The builder checks the registered file hashes, asks the local Nuo server to validate host packages and verifies dependencies before writing a catalog. Keep signing keys and publication credentials off the build host. See [the registry signing key guide](../registry/README.md#stage-the-next-release) for the offline Ed25519 key convention (`~/.config/nuo-registry/stable.pem`) and signing steps.
 
 See [Publishing an official extension update](PUBLISHING.md) for the separate maintainer command that creates a private release and a public recipe pull request.
 
-The [agent validation workflow](.github/workflows/verify-agent.yml) runs in each official agent's source repository with read-only access. It checks the repository ID, manifest and prompt against the published schema v5 SDK. The released SDK's packaging helper still looks for `role.toml`, so CI uses the protocol validator directly on `agent.toml`. The local release check uses the matching Nuo server to verify the actual package.
+The [agent validation workflow](.github/workflows/verify-agent.yml) runs in each official agent's source repository with read-only access. It checks the repository ID, manifest and prompt against the published schema v5 SDK. CI uses the protocol validator directly on `agent.toml`. The local release check uses the matching Nuo server to verify the actual package.
 
 ## Native packages
 
 Registration schema 2 builds a schema 3 catalog. Supply the reviewed registration to both `rebuild.py --registry FILE` and `build.py --registry FILE`. PyYAML 6 must be available to isolated Python when reviewing Skills. The builder reads native manifests, verifies host packages and workflow cases, derives operation and membership lists and resolves the typed dependency graph. Skills and declarative bundles are data packages. Neither their instructions nor scripts execute during packaging.
 
-`migrate.py` compares the last composite registration and artifact tree with reviewed source checkouts. Its fresh, unsigned output contains proposed inputs, split artifacts, recipes and the website link map. An uncommitted native declaration produces a pending source pin which cannot enter a release. Follow the [registry review guide](../registry/candidates/schema3/README.md) to review the split and independently rebuild it before release.
+`migrate.py` is a one-time migration tool. It requires the revision 4 registration, distribution pins and approved artifact tree in a separate checkout. Routine schema 3 builds use `build.py` directly. The unsigned migration output contains proposed inputs, split artifacts, recipes and the website link map. An uncommitted native declaration produces a pending source pin which cannot enter a release. Follow the [registry review guide](../registry/candidates/schema3/README.md) to review the split and independently rebuild it before release.
 
 ## Workspace
 
@@ -43,12 +43,12 @@ python3 -IB -m unittest discover -s tests -v
 
 ## Build from prepared packages
 
-With the reviewed registry, a matching server and the prepared packages, this step works without Git or extension source repositories. Supply `--server PATH` or `--registry FILE` for a different local verifier or registration file. Choose a revision higher than the published revision. This example uses revision 4.
+With the reviewed registry, a matching server and the prepared packages, this step works without Git or extension source repositories. Supply `--server PATH` or `--registry FILE` for a different local verifier or registration file. Choose a revision higher than the published revision. This example uses revision 6.
 
 ```sh
 python3 -IB build.py --artifacts ../registry/target/clean \
-  --out target/r4 --version 4 --days 89
-python3 -m json.tool target/r4/catalog.json
+  --out target/r6 --version 6 --days 89
+python3 -m json.tool target/r6/catalog.json
 ```
 
 The output contains `catalog.json` and `objects/<sha256>`. Shared files are stored once. Expiry may range from 1 to 90 days. The registry verifies the reviewed entry list and signs the exact catalog bytes in a separate release step.
@@ -62,7 +62,7 @@ import json
 from pathlib import Path
 
 published = Path("../registry/target/pages/stable/linux-x86_64")
-candidate = Path("target/r3")
+candidate = Path("target/r6")
 entries = json.loads((candidate / "catalog.json").read_bytes())["entries"]
 assert entries == json.loads((published / "catalog.json").read_bytes())["entries"]
 data = json.dumps(entries, sort_keys=True, separators=(",", ":")).encode()
@@ -76,7 +76,7 @@ PY
 
 ## Rebuild native tools and workflow modules
 
-Only run this step on a trusted build host. Cargo can execute code from the approved sources and dependencies. Prepare the registered source revisions, their local SDK overrides, the matching server, Rust toolchains, native build dependencies, the `wasm32-unknown-unknown` target and an offline Cargo cache. Provider and standalone agent packages must already exist under each checkout's `dist/<id>/`. Use `--extensions PATH` to select a different workspace containing sibling `nuo-ext-*` and `nuo-lib` checkouts.
+Only run this step on a trusted build host. Cargo can execute code from the approved sources and dependencies. Prepare the registered source revisions, their local SDK overrides, the matching server, Rust toolchains, native build dependencies, the `wasm32-unknown-unknown` target and an offline Cargo cache. Providers and dedicated agents need prepared packages under `dist/<id>/`. Shared-source members use the registered `subdir`. Skills and reference bundles preserve their native files. Use `--extensions PATH` to select a different workspace containing sibling `nuo-ext-*` and `nuo-lib` checkouts.
 
 The builder reads the registered commits directly from each local Git object store. The working branch may have moved on and local edits can remain in place. Each native tool or workflow is compiled in a disposable source tree. The original workflow revisions use the nested layout inside that tree. Revisions with sibling SDK paths use the flat layout. In both cases the builder rewrites only the copied workflow manifest's `nuo-app-sdk` path to the prepared SDK's absolute location. This keeps Cargo's crate metadata independent of random temporary directories. Native tools use the generated `.cargo/config.toml` from each checkout, restricted to local Nuo SDK path patches.
 
